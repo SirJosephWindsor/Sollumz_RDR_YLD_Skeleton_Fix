@@ -273,7 +273,9 @@ class SOLLUMZ_OT_export_assets(bpy.types.Operator, TimedOperator):
                 logger.info(f"Successfully exported '{filepath}' (auto-generated)")
 
             logger.info(f"Exported in {self.time_elapsed} seconds")
-            if any_warnings_or_errors:
+            if any_warnings_or_errors and not bpy.app.background:
+                # Bringing up the info log needs a screen, so it cannot run in a headless
+                # or batch export -- attempting it there raises and aborts the export.
                 bpy.ops.screen.info_log_show()
             return {"FINISHED"}
 
@@ -585,3 +587,85 @@ def register():
 def unregister():
     bpy.types.TOPBAR_MT_file_import.remove(sollumz_menu_func_import)
     bpy.types.TOPBAR_MT_file_export.remove(sollumz_menu_func_export)
+
+
+class SOLLUMZ_OT_relink_cloth_yld(bpy.types.Operator, ImportHelper):
+    """Point a cloth sim mesh at its .yld.xml and store a copy inside the .blend.
+
+    Imports now embed the source yld automatically, so this is only needed for scenes
+    saved before that existed and whose source file has since been moved or renamed --
+    without it the exporter has nothing to patch and writes no yld at all.
+    """
+    bl_idname = "sollumz.relink_cloth_yld"
+    bl_label = "Relink Cloth YLD..."
+    bl_description = (
+        "Choose the .yld.xml this cloth sim mesh came from. The file is copied into the "
+        ".blend, so it will keep exporting even if the original moves again"
+    )
+    bl_options = {"REGISTER", "UNDO"}
+
+    filename_ext = ".xml"
+    filter_glob: bpy.props.StringProperty(default="*.xml", options={"HIDDEN"}, maxlen=255)
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        return obj is not None and bool(obj.get("sz_rdr_cloth_sim"))
+
+    def execute(self, context):
+        from xml.etree import ElementTree as ET
+
+        obj = context.active_object
+        cloth_name = obj.get("sz_rdr_cloth_name", "")
+
+        try:
+            with open(self.filepath, "r", encoding="utf-8") as yld_file:
+                source = yld_file.read()
+            root = ET.fromstring(source)
+        except Exception as e:
+            self.report({"ERROR"}, f"Could not read '{os.path.basename(self.filepath)}': {e}")
+            return {"CANCELLED"}
+
+        if root.tag != "RDR2ClothDictionary":
+            self.report({"ERROR"},
+                        f"'{os.path.basename(self.filepath)}' is a <{root.tag}>, not an "
+                        f"RDR2ClothDictionary. Pick the RDR2 .yld.xml this cloth came from.")
+            return {"CANCELLED"}
+
+        # Refuse a file that does not actually contain this cloth item -- relinking to the
+        # wrong yld would export a file whose cloth data belongs to a different garment.
+        item = None
+        for candidate in root.iter("Item"):
+            name = candidate.findtext("Name")
+            if name is not None and name.strip() == cloth_name:
+                item = candidate
+                break
+
+        if item is None:
+            names = [n.strip() for n in
+                     (c.findtext("Name") or "" for c in root.iter("Item")) if n.strip()]
+            self.report({"ERROR"},
+                        f"No cloth item named '{cloth_name}' in that file. It contains: "
+                        f"{', '.join(names[:6]) or 'nothing'}")
+            return {"CANCELLED"}
+
+        obj["sz_cloth_yld_path"] = self.filepath
+        obj["sz_cloth_yld_source"] = source
+
+        # A vertex count mismatch still links, but is worth flagging: it usually means the
+        # right cloth name in the wrong version of the file.
+        controller = item.find("Controller")
+        verlet = controller.find("VerletCloth1") if controller is not None else None
+        vertices = verlet.find("Vertices") if verlet is not None else None
+        file_verts = len(list(vertices)) if vertices is not None else 0
+        if file_verts and file_verts != len(obj.data.vertices):
+            self.report({"WARNING"},
+                        f"Relinked '{cloth_name}', but that file has {file_verts} cloth "
+                        f"vertices and this mesh has {len(obj.data.vertices)}. Check it is "
+                        f"the right version of the yld.")
+            return {"FINISHED"}
+
+        self.report({"INFO"},
+                    f"Relinked '{cloth_name}' to {os.path.basename(self.filepath)} and "
+                    f"embedded it in this .blend")
+        return {"FINISHED"}

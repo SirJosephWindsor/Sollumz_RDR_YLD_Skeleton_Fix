@@ -19,18 +19,38 @@ from mathutils import Matrix
 from .. import logger
 
 
+def _record_rdr2_source_path(filepath: str, drawable_obj):
+    """Store the absolute path of the source .ydd.xml on the drawable object
+    so the exporter can re-parse Skeleton/ExtraSkeletons from it at export time."""
+    import os
+    drawable_obj["rdr2_source_ydd_path"] = os.path.abspath(filepath)
+    print(f"[SollumzRDR2] Recorded source path for '{drawable_obj.name}': {filepath}")
+
+
 def import_ydd(filepath: str):
     import_settings = get_import_settings()
 
     ydd_xml = YDD.from_xml_file(filepath)
     set_import_export_current_game(ydd_xml.game)
 
-    # Import the cloth .yld.xml if it exists
-    if current_game() == SollumzGame.GTA:
-        yld_filepath = make_yld_filepath(filepath)
-        yld_xml = YLD.from_xml_file(yld_filepath) if os.path.exists(yld_filepath) else None
+    # Import the cloth .yld.xml if it exists (both GTA and RDR)
+    yld_filepath = make_yld_filepath(filepath)
+    if os.path.exists(yld_filepath):
+        logger.info(f"Found yld file: {yld_filepath}")
+        yld_xml = YLD.from_xml_file(yld_filepath)
+        # Tag each cloth item with its source path for the sim mesh exporter
+        for cloth_item in yld_xml:
+            cloth_item._yld_source_path = yld_filepath
+        logger.info(f"Loaded yld with {len(yld_xml)} cloth items: {[c.name for c in yld_xml]}")
     else:
-        yld_xml = None
+        # For drawable merges, the yld may be named after one of the drawables
+        # inside the merge rather than the merge itself. Scan the folder for any
+        # .yld.xml files and merge their cloth items into a combined dictionary.
+        logger.info(f"No yld at merge path, scanning folder for yld files...")
+        yld_xml = _find_yld_files_in_folder(filepath)
+        logger.info(f"Folder scan complete, yld_xml={yld_xml is not None}")
+        if yld_xml is None:
+            logger.warning(f"No yld file found at: {yld_filepath}")
 
     if import_settings.import_ext_skeleton:
         skel_yft = load_external_skeleton(filepath)
@@ -39,7 +59,7 @@ def import_ydd(filepath: str):
             if current_game() == SollumzGame.GTA:
                 return create_ydd_obj(ydd_xml, filepath, yld_xml, skel_yft)
             elif current_game() == SollumzGame.RDR:
-                return RDR_create_ydd_obj_ext_skel(ydd_xml, filepath, skel_yft)
+                return RDR_create_ydd_obj_ext_skel(ydd_xml, filepath, skel_yft, yld_xml)
 
     return create_ydd_obj(ydd_xml, filepath, yld_xml, None)
 
@@ -67,7 +87,7 @@ def get_first_yft_path(directory: str) -> Optional[str]:
     return None
 
 
-def RDR_create_ydd_obj_ext_skel(ydd_xml: DrawableDictionary, filepath: str, external_skel: Fragment):
+def RDR_create_ydd_obj_ext_skel(ydd_xml: DrawableDictionary, filepath: str, external_skel: Fragment, yld_xml=None):
     """Create ydd object with an external and extra skeleton."""
     name = get_filename(filepath)
     external_armature = None
@@ -101,9 +121,63 @@ def RDR_create_ydd_obj_ext_skel(ydd_xml: DrawableDictionary, filepath: str, exte
             all_armatures[f"drawable_skeleton_{index}"] = drawable_xml.skeleton
 
     # add all YDD ExtraSkeleton
-    for drawable_xml in ydd_xml:
+    # Keyed per drawable: keyed by index alone, drawables that each carry an extra
+    # skeleton 0 overwrote one another and only the last one was ever built. Repeats are
+    # harmless now -- create_merged_armature shares bones whose tag already exists.
+    for drawable_index, drawable_xml in enumerate(ydd_xml):
         for index, extra_skeleton in enumerate(drawable_xml.extra_skeletons):
-            all_armatures[f"extra_skeleton_{index}"] = extra_skeleton
+            all_armatures[f"extra_skeleton_{drawable_index}_{index}"] = extra_skeleton
+
+    # Pre-serialize skeleton XML BEFORE create_merged_armature mutates parent indices.
+    # Every skeleton the file actually carries is stashed, so nothing is lost on export.
+    #
+    # Serializing is the expensive part, and in a large merge many drawables carry the
+    # very same skeleton, so each DISTINCT skeleton is converted to XML only once and the
+    # string reused. That dedup is what keeps big merges fast. This used to be handled by
+    # skipping any skeleton over 50 bones, on the assumption that a big one could only be
+    # the shared merged armature -- but that silently dropped legitimate mid-size ones
+    # (an 85-bone beard, for instance) and they came back out of the exporter empty.
+    from .yddexport import _RDR2_SKEL_PROP, _RDR2_XSKEL_PROP
+    from xml.etree import ElementTree as ET
+    _skel_stash = {}  # hash -> (skel_str, xskel_str)
+    _serialized_skels = {}  # skeleton signature -> xml string
+    logger.info(f"RDR2: pre-stashing skeleton data for {len(ydd_xml)} drawables...")
+
+    def _skeleton_signature(skeleton):
+        """Cheap identity for a skeleton, computed without serializing it."""
+        return (len(skeleton.bones), tuple(b.tag for b in skeleton.bones))
+
+    for drawable_xml in ydd_xml:
+        skel_str = None
+        xskel_str = None
+        skel = drawable_xml.skeleton
+        bone_count = len(skel.bones) if skel is not None else 0
+        has_extra = hasattr(drawable_xml, 'extra_skeletons') and drawable_xml.extra_skeletons
+
+        if bone_count > 0:
+            try:
+                signature = _skeleton_signature(skel)
+                skel_str = _serialized_skels.get(signature, None)
+                if skel_str is None:
+                    skel_str = ET.tostring(skel.to_xml(), encoding="unicode")
+                    _serialized_skels[signature] = skel_str
+            except Exception as e:
+                print(f"[SollumzRDR2] Could not pre-stash skeleton for '{drawable_xml.hash}': {e}")
+
+        if has_extra:
+            try:
+                root = ET.Element("ExtraSkeletons")
+                for item in drawable_xml.extra_skeletons:
+                    if hasattr(item, 'to_xml'):
+                        child = item.to_xml()
+                        if child is not None:
+                            root.append(child)
+                xskel_str = ET.tostring(root, encoding="unicode")
+            except Exception as e:
+                print(f"[SollumzRDR2] Could not pre-stash extra_skeletons for '{drawable_xml.hash}': {e}")
+
+        _skel_stash[drawable_xml.hash] = (skel_str, xskel_str)
+    logger.info(f"RDR2: pre-stash complete, calling create_merged_armature...")
 
     external_armature = create_merged_armature(name, all_armatures)
     skeletons_collection_empty.parent = external_armature
@@ -118,26 +192,135 @@ def RDR_create_ydd_obj_ext_skel(ydd_xml: DrawableDictionary, filepath: str, exte
             drawable_xml, filepath, name=drawable_xml.hash, external_armature=external_armature, external_bones=external_bones, game=current_game())
         drawable_obj.parent = external_armature
 
+        # Apply pre-stashed skeleton XML strings to drawable object
+        skel_str, xskel_str = _skel_stash.get(drawable_xml.hash, (None, None))
+        if skel_str:
+            drawable_obj[_RDR2_SKEL_PROP] = skel_str
+        if xskel_str:
+            drawable_obj[_RDR2_XSKEL_PROP] = xskel_str
+
+        if yld_xml is not None:
+            from ..cwxml.cloth import RDR2ClothDictionary
+            if isinstance(yld_xml, RDR2ClothDictionary):
+                logger.info(f"RDR2 yld: trying to match drawable '{drawable_xml.name}' / hash '{drawable_xml.hash}' against cloth items: {[c.name for c in yld_xml]}")
+                cloth = next((c for c in yld_xml if c.name == drawable_xml.name or c.name == drawable_xml.hash), None)
+                if cloth is not None:
+                    _create_rdr2_cloth_sim_mesh(drawable_obj, cloth, external_armature)
+                    _rdr2_resolve_cloth_bones(drawable_obj, cloth, external_armature)
+                else:
+                    logger.warning(f"RDR2 yld: no cloth item matched drawable '{drawable_xml.name}' / '{drawable_xml.hash}'")
+
     return external_armature
 
 
 def create_merged_armature(name, skeleton_arr):
-    def _get_bone_index_by_tag(tag, bones):
-            bone_by_tag = None
+    # One armature bone per bone tag, resolved by the name Blender actually gave it.
+    #
+    # The same skeleton routinely ships on several drawables of a merge -- a head's
+    # 10-bone rig and 178-bone facial extra skeleton can sit on the head, the hair and the
+    # decals alike -- and every copy describes the very same bones. Creating each copy
+    # again made Blender rename the newcomers ("FACIAL_C_NeckRoot.001"), while anything
+    # looking bones up by their file name kept landing on the first copy: it was
+    # re-parented and had its parent matrix applied a second time, throwing the facial
+    # rig a metre off the body, and it was re-tagged and given its flags twice while the
+    # copies kept no tag at all. Reusing the existing bone is also what the original
+    # importer did, via edit_bones.get().
+    #
+    # Nothing here depends on bone indices, so bones a file lists before their parent,
+    # and skeletons whose tags repeat earlier ones, cannot shift anything.
+    tag_to_bone_name: dict[int, str] = {}
 
-            for bone in bones:
-                bone_tag = bone.bone_properties.tag
-                if bone_tag == tag:
-                    bone_by_tag = bone.name
-                    break
-            if bone_by_tag is None:
-                raise Exception(f"Unable to find bone with tag {tag} to get bone index")
-            return bones.keys().index(bone_by_tag)
-        
+    def _bone_name_for_tag(tag, armature_obj):
+        bone_name = tag_to_bone_name.get(tag)
+        if bone_name is not None:
+            return bone_name
+        for bone in armature_obj.data.bones:
+            if bone.bone_properties.tag == tag:
+                tag_to_bone_name[tag] = bone.name
+                return bone.name
+        raise Exception(f"Unable to find bone with tag {tag}")
+
+    def _local_matrix(bone_xml):
+        mat_rot = bone_xml.rotation.to_matrix().to_4x4()
+        mat_loc = Matrix.Translation(bone_xml.translation)
+        mat_sca = Matrix.Scale(1, 4, bone_xml.scale)
+        return mat_loc @ mat_rot @ mat_sca
+
+    def _create_skeleton_bones(skeleton, armature, root_parent_name):
+        """Create the bones of one skeleton that the armature does not already have.
+
+        Returns [(bone_xml, blender_bone_name)] for the bones actually created. Bones
+        whose tag already exists are mapped onto the existing bone and left untouched.
+        """
+        local_name: dict[int, str] = {}
+        created = []
+        for bone_xml in skeleton.bones:
+            existing = tag_to_bone_name.get(bone_xml.tag)
+            if existing is not None:
+                local_name[bone_xml.index] = existing
+                continue
+            edit_bone = armature.edit_bones.new(bone_xml.name)
+            edit_bone.head = (0, 0, 0)
+            edit_bone.tail = (0, 0.05, 0)
+            tag_to_bone_name[bone_xml.tag] = edit_bone.name
+            local_name[bone_xml.index] = edit_bone.name
+            created.append((bone_xml, edit_bone.name))
+
+        created_names = {bone_name for _, bone_name in created}
+        parent_of: dict[str, str | None] = {}
+        local_of: dict[str, Matrix] = {}
+        for bone_xml, bone_name in created:
+            local_of[bone_name] = _local_matrix(bone_xml)
+            if bone_xml.index == 0 and root_parent_name is not None:
+                parent_of[bone_name] = root_parent_name
+            elif bone_xml.parent_index == -1:
+                parent_of[bone_name] = None
+            else:
+                parent_name = local_name.get(bone_xml.parent_index)
+                if parent_name is None:
+                    logger.warning(
+                        f"Bone '{bone_xml.name}' names parent index {bone_xml.parent_index}, which is "
+                        f"not in its own skeleton; leaving it unparented.")
+                parent_of[bone_name] = parent_name
+
+        # Local transforms first, then each bone is composed with its parent's matrix --
+        # the same arithmetic, read back through the edit bones, as before, so files that
+        # already imported correctly come out bit-for-bit unchanged. The difference is
+        # the order: a parent is always composed before its children, so a file that
+        # lists a child before its parent no longer composes it against the parent's
+        # still-local matrix.
+        for _, bone_name in created:
+            armature.edit_bones[bone_name].matrix = local_of[bone_name]
+
+        linked: set[str] = set()
+        in_progress: set[str] = set()
+
+        def _link(bone_name):
+            if bone_name in linked:
+                return
+            if bone_name in in_progress:
+                raise Exception(f"Cyclic bone parenting at '{bone_name}'")
+            in_progress.add(bone_name)
+            parent_name = parent_of.get(bone_name)
+            if parent_name in created_names:
+                _link(parent_name)
+            if parent_name is not None:
+                edit_bone = armature.edit_bones[bone_name]
+                parent_edit_bone = armature.edit_bones[parent_name]
+                edit_bone.parent = parent_edit_bone
+                edit_bone.matrix = parent_edit_bone.matrix @ edit_bone.matrix
+            in_progress.discard(bone_name)
+            linked.add(bone_name)
+
+        for _, bone_name in created:
+            _link(bone_name)
+
+        return created
+
     armature = bpy.data.armatures.new(f"{name}.skel")
     armature_obj = create_blender_object(
         SollumType.DRAWABLE_DICTIONARY, name, armature, SollumzGame.RDR)
-    
+
     ydd_bones_collection = armature_obj.data.collections.new('ydd_bones')
     yft_bones_collection = armature_obj.data.collections.new('yft_bones')
     extra_skel_bones_collection = armature_obj.data.collections.new('extra_skel_bones')
@@ -147,75 +330,50 @@ def create_merged_armature(name, skeleton_arr):
 
     bpy.context.view_layer.objects.active = armature_obj
 
+    shared = 0
     for skeleton_name, skeleton in skeleton_arr.items():
+        is_extra = "extra_skeleton" in skeleton_name
+        is_skel_drawable = "drawable_skeleton" in skeleton_name
+
         bpy.ops.object.mode_set(mode="EDIT")
-        if "extra_skeleton" not in skeleton_name:
-            is_skel_drawable = False
-            # Set parent bone for the very first bone in armature
-            if "drawable_skeleton" in skeleton_name:
-                index = _get_bone_index_by_tag(skeleton.parent_bone_tag, armature_obj.data.bones)
-                skeleton.bones[0].parent_index = index
-                is_skel_drawable = True
+        root_parent_name = None
+        if is_extra or is_skel_drawable:
+            # The skeleton's root attaches onto a bone of a skeleton built earlier.
+            root_parent_name = _bone_name_for_tag(skeleton.parent_bone_tag, armature_obj)
+            skeleton.bones[0].parent_index = armature_obj.data.bones.find(root_parent_name)
 
-            for bone_xml in skeleton.bones:
-                create_bpy_bone(bone_xml, armature_obj.data)
-            # Toggle back to object mode to update armature data
-            bpy.ops.object.mode_set(mode="OBJECT")
-            for bone_xml in skeleton.bones:
-                set_bone_properties(bone_xml, armature_obj.data)
-                bone_name = bone_xml.name
-                bone = armature_obj.data.bones[bone_name]
-                
+        created = _create_skeleton_bones(skeleton, armature_obj.data, root_parent_name)
+        shared += len(skeleton.bones) - len(created)
 
-                if "SCALE_" in bone_name:
-                    scale_bones_collection.assign(bone)
-                    bone.color.palette = 'THEME07'
-                elif "PH_" in bone_name:
-                    ph_bones_collection.assign(bone)
-                    bone.color.palette = 'THEME09'
-                elif "MH_" in bone_name:
-                    mh_bones_collection.assign(bone)
-                    bone.color.palette = 'THEME11'
-                else:
-                    if is_skel_drawable:
-                        ydd_bones_collection.assign(bone)
-                        bone.color.palette = 'THEME01'
-                    else:
-                        yft_bones_collection.assign(bone)
-                        bone.color.palette = 'THEME03'
-        else:
-            # Set parent bone for the very first bone in armature
-            index = _get_bone_index_by_tag(skeleton.parent_bone_tag, armature_obj.data.bones)
-            skeleton.bones[0].parent_index = index
-            for bone_xml in skeleton.bones:
-                # Convert parent bone index of this bone from current extra_armature list to global armature list
-                if bone_xml.parent_index != -1 and bone_xml.index != 0:
-                    tag = 0
-                    for this_bone in skeleton.bones:
-                        if this_bone.index == bone_xml.parent_index:
-                            tag = this_bone.tag
-                            break
-                    bone_xml.parent_index = _get_bone_index_by_tag(tag, armature_obj.data.bones)
-                create_bpy_bone(bone_xml, armature_obj.data)
-                bpy.ops.object.mode_set(mode="OBJECT")
-                set_bone_properties(bone_xml, armature_obj.data)
-                bpy.ops.object.mode_set(mode="EDIT")
+        # Toggle back to object mode to update armature data
+        bpy.ops.object.mode_set(mode="OBJECT")
+        for bone_xml, bone_name in created:
+            set_bone_properties(bone_xml, armature_obj.data, bone_name)
+            bone = armature_obj.data.bones[bone_name]
 
-                bone_name = bone_xml.name
-                bone = armature_obj.data.edit_bones[bone_name]
-                
-                if "SCALE_" in bone_name:
-                    scale_bones_collection.assign(bone)
-                    bone.color.palette = 'THEME07'
-                elif "PH_" in bone_name:
-                    ph_bones_collection.assign(bone)
-                    bone.color.palette = 'THEME09'
-                elif "MH_" in bone_name:
-                    mh_bones_collection.assign(bone)
-                    bone.color.palette = 'THEME11'
-                else:
-                    extra_skel_bones_collection.assign(bone)
-                    bone.color.palette = 'THEME04'
+            if "SCALE_" in bone_xml.name:
+                scale_bones_collection.assign(bone)
+                bone.color.palette = 'THEME07'
+            elif "PH_" in bone_xml.name:
+                ph_bones_collection.assign(bone)
+                bone.color.palette = 'THEME09'
+            elif "MH_" in bone_xml.name:
+                mh_bones_collection.assign(bone)
+                bone.color.palette = 'THEME11'
+            elif is_extra:
+                extra_skel_bones_collection.assign(bone)
+                bone.color.palette = 'THEME04'
+            elif is_skel_drawable:
+                ydd_bones_collection.assign(bone)
+                bone.color.palette = 'THEME01'
+            else:
+                yft_bones_collection.assign(bone)
+                bone.color.palette = 'THEME03'
+
+    if shared:
+        logger.info(
+            f"RDR2: {shared} bones were already present from another drawable's skeleton and "
+            f"were shared rather than duplicated.")
 
     bpy.ops.object.mode_set(mode="OBJECT")
     return armature_obj
@@ -370,6 +528,157 @@ def create_merged_armature(name, skeleton_arr):
 
 
 
+def _rdr2_resolve_cloth_bones(drawable_obj: Object, cloth, armature_obj: Object = None):
+    """Name the drawable's cloth vertex groups after the bone that drives them.
+
+    Cloth-driven vertices are weighted to blend indices past the end of the model's
+    BoneMapping table; those indices are cloth simulation vertex indices. Vertex groups
+    are created during geometry import, before the yld has been matched to the drawable,
+    so at that point they can only be named UNKNOWN_BONE.N. The yld's
+    BridgeSimGfx/Unknown1A0 lists the skeleton bone tag driving each cloth vertex, so
+    once the cloth is in hand they can be renamed to CLOTH_<bone>.N.
+
+    The cloth vertex index stays in the name on purpose — many cloth vertices share one
+    bone tag, so naming by bone alone would merge distinct vertex groups and corrupt the
+    blend indices written on export. This is cosmetic only; the exporter reads the same
+    trailing index from either name form.
+    """
+    from ..ydr.vertex_buffer_builder import VGROUP_CLOTH_RAW_PREFIX, VGROUP_CLOTH_NAMED_PREFIX
+
+    bone_tags = getattr(cloth.controller, "bone_tags", None)
+    if not bone_tags:
+        return
+
+    mesh_objs = [obj for obj in drawable_obj.children_recursive if obj.type == "MESH"]
+    if not mesh_objs:
+        return
+
+    if armature_obj is None or armature_obj.type != "ARMATURE":
+        armature_obj = next((arm for arm in (obj.find_armature() for obj in mesh_objs) if arm), None)
+    if armature_obj is None:
+        return
+
+    bone_name_by_tag = {b.bone_properties.tag: b.name for b in armature_obj.data.bones}
+
+    renamed = 0
+    for obj in mesh_objs:
+        for vgroup in obj.vertex_groups:
+            if not vgroup.name.startswith(VGROUP_CLOTH_RAW_PREFIX):
+                continue
+
+            index_str = vgroup.name[len(VGROUP_CLOTH_RAW_PREFIX):]
+            if not index_str.isdecimal():
+                continue
+
+            cloth_vert = int(index_str)
+            if cloth_vert >= len(bone_tags):
+                continue
+
+            tag = bone_tags[cloth_vert]
+            bone_name = bone_name_by_tag.get(tag, f"BONE#{tag}")
+            vgroup.name = f"{VGROUP_CLOTH_NAMED_PREFIX}{bone_name}.{cloth_vert}"
+            renamed += 1
+
+    if renamed:
+        logger.info(
+            f"RDR2 cloth: named {renamed} cloth vertex groups on '{drawable_obj.name}' from '{cloth.name}'")
+
+
+def _create_rdr2_cloth_sim_mesh(drawable_obj: Object, cloth, armature_obj: Object):
+    """Create a Blender mesh object from the RDR2 VerletCloth1 simulation mesh.
+    This allows the user to edit cloth sim vertex positions in Blender.
+    The mesh is parented to drawable_obj and tagged with a custom property
+    so the exporter knows to write it back into the yld.
+    """
+    import bpy
+    from xml.etree import ElementTree as ET
+    from ..cwxml.cloth import RDR2VerletClothMesh
+
+    # Find the Controller element in the cloth xml
+    controller = cloth.controller
+    # We need the raw XML element — access it via cloth's stored data
+    # The RDR2CharacterClothController stores its raw element
+    if not hasattr(controller, '_xml_element') or controller._xml_element is None:
+        return None
+
+    mesh_data = RDR2VerletClothMesh.from_controller_xml(controller._xml_element)
+    if mesh_data is None or not mesh_data.vertices:
+        return None
+
+    # Build vertex positions
+    verts = [(v.x, v.y, v.z) for v in mesh_data.vertices]
+
+    # Build edges from constraints
+    edges = [(c.v0, c.v1) for c in mesh_data.constraints]
+
+    # Build faces from triangle indices
+    tris = mesh_data.triangle_indices
+    faces = [(tris[i*3], tris[i*3+1], tris[i*3+2]) for i in range(len(tris)//3)
+             if len({tris[i*3], tris[i*3+1], tris[i*3+2]}) == 3]
+
+    mesh_name = f"{cloth.name}_cloth_sim"
+    bpy_mesh = bpy.data.meshes.new(mesh_name)
+    bpy_mesh.from_pydata(verts, [], faces)
+    bpy_mesh.validate()
+
+    sim_obj = bpy.data.objects.new(mesh_name, bpy_mesh)
+    bpy.context.scene.collection.objects.link(sim_obj)
+    # Do NOT parent to armature — parenting causes Edit Mode issues.
+    # The exporter finds this object by the sz_rdr_cloth_sim custom property.
+
+    # Tag so exporter knows this is a cloth sim mesh
+    sim_obj["sz_rdr_cloth_sim"] = True
+    sim_obj["sz_rdr_cloth_name"] = cloth.name
+    # Store the yld source path so exporter knows which file to update
+    yld_source = getattr(cloth, '_yld_source_path', None)
+    logger.info(f"RDR2 cloth sim: _yld_source_path = {yld_source}")
+    if yld_source:
+        sim_obj["sz_cloth_yld_path"] = yld_source
+
+        # Keep a copy of the whole source yld in the .blend. Export patches the edited
+        # positions into the original XML and leaves every field it does not understand
+        # untouched, so it needs the real source document -- which previously meant the
+        # file had to still be sitting at that exact path at export time. Embedding it
+        # makes the scene self-contained: the yld still exports after the source is moved,
+        # renamed, or the .blend is handed to someone else.
+        try:
+            with open(yld_source, "r", encoding="utf-8") as yld_file:
+                sim_obj["sz_cloth_yld_source"] = yld_file.read()
+        except Exception as e:
+            logger.warning(
+                f"RDR2 cloth sim: could not embed yld source for '{cloth.name}' ({e}). "
+                f"Export will fall back to reading '{yld_source}' from disk."
+            )
+    else:
+        logger.warning(f"RDR2 cloth sim: no _yld_source_path on cloth item '{cloth.name}'")
+
+    # Store vert flags for round-trip
+    unkc_vals = [v.unkc for v in mesh_data.vertices]
+    unke_vals = [v.unke for v in mesh_data.vertices]
+    sim_obj["sz_cloth_unkc"] = unkc_vals
+    sim_obj["sz_cloth_unke"] = unke_vals
+
+    # Store constraint data (indices + stiffness + optional fields) for round-trip
+    # Format: [v0, v1, stiffness, unk08_or_-1, unk0c_or_-1] per constraint
+    def pack_constraints(constraints):
+        packed = []
+        for c in constraints:
+            packed.extend([c.v0, c.v1,
+                          c.stiffness,
+                          c.unk08 if c.unk08 is not None else -1.0,
+                          c.unk0c if c.unk0c is not None else -1.0])
+        return packed
+
+    sim_obj["sz_cloth_constraints"] = pack_constraints(mesh_data.constraints)
+    sim_obj["sz_cloth_constraints2"] = pack_constraints(mesh_data.constraints2)
+    sim_obj["sz_cloth_tri_indices"] = mesh_data.triangle_indices
+
+    # Make it semi-transparent and a different color so it's visually distinct
+    sim_obj.display_type = 'WIRE'
+
+    logger.info(f"RDR2 cloth sim mesh: created '{mesh_name}' with {len(verts)} verts, {len(faces)} faces")
+    return sim_obj
+
 def create_ydd_obj(ydd_xml: DrawableDictionary, filepath: str, yld_xml: Optional[ClothDictionary], external_skel: Optional[Fragment]):
     name = get_filename(filepath)
     if external_skel is not None:
@@ -406,13 +715,39 @@ def create_ydd_obj(ydd_xml: DrawableDictionary, filepath: str, yld_xml: Optional
         )
         drawable_obj.parent = dict_obj
 
+        # Stash skeleton XML for export round-trip (no source file needed)
+        if current_game() == SollumzGame.RDR:
+            from .yddexport import _RDR2_SKEL_PROP, _RDR2_XSKEL_PROP
+            from xml.etree import ElementTree as ET
+            if drawable_xml.skeleton is not None and drawable_xml.skeleton.bones:
+                try:
+                    drawable_obj[_RDR2_SKEL_PROP] = ET.tostring(drawable_xml.skeleton.to_xml(), encoding="unicode")
+                except Exception as e:
+                    print(f"[SollumzRDR2] Could not stash skeleton: {e}")
+            if hasattr(drawable_xml, 'extra_skeletons') and drawable_xml.extra_skeletons:
+                try:
+                    root = ET.Element("ExtraSkeletons")
+                    for item in drawable_xml.extra_skeletons:
+                        root.append(item.to_xml())
+                    drawable_obj[_RDR2_XSKEL_PROP] = ET.tostring(root, encoding="unicode")
+                except Exception as e:
+                    print(f"[SollumzRDR2] Could not stash extra_skeletons: {e}")
+
         if yld_xml is not None:
-            cloth = next((c for c in yld_xml if c.name == drawable_xml.name), None)
-            if cloth is not None:
-                cloth_obj = create_character_cloth_mesh(cloth, drawable_obj, drawable_xml.skeleton.bones or external_bones)
-                bounds_obj = create_character_cloth_bounds(cloth, external_armature or drawable_obj, drawable_xml.skeleton.bones or external_bones)
-                bounds_obj.parent = cloth_obj
-                cloth_obj.parent = drawable_obj
+            from ..cwxml.cloth import RDR2ClothDictionary
+            if isinstance(yld_xml, RDR2ClothDictionary):
+                cloth = next((c for c in yld_xml if c.name == drawable_xml.name or c.name == drawable_xml.hash), None)
+                if cloth is not None:
+                    _create_rdr2_cloth_sim_mesh(drawable_obj, cloth, external_armature)
+                    _rdr2_resolve_cloth_bones(drawable_obj, cloth, external_armature)
+            else:
+                # GTA: full cloth mesh creation
+                cloth = next((c for c in yld_xml if c.name == drawable_xml.name), None)
+                if cloth is not None:
+                    cloth_obj = create_character_cloth_mesh(cloth, drawable_obj, drawable_xml.skeleton.bones or external_bones)
+                    bounds_obj = create_character_cloth_bounds(cloth, external_armature or drawable_obj, drawable_xml.skeleton.bones or external_bones)
+                    bounds_obj.parent = cloth_obj
+                    cloth_obj.parent = drawable_obj
 
     return dict_obj
 
@@ -456,6 +791,55 @@ def find_first_skel(ydd_xml: DrawableDictionary) -> Optional[Skeleton]:
         if drawable_xml.skeleton.bones:
             return drawable_xml.skeleton
 
+
+
+def _find_yld_files_in_folder(ydd_filepath: str):
+    """Scan the same folder as the ydd for any .yld.xml files.
+    Used for drawable merges where the yld is named after a drawable inside
+    the merge rather than the merge itself.
+    Returns a combined cloth dictionary, or None if no yld files found.
+    """
+    from ..cwxml.cloth import RDR2ClothDictionary
+    import xml.etree.ElementTree as ET_peek
+    ydd_dir = os.path.dirname(ydd_filepath)
+    ydd_name = get_filename(ydd_filepath)
+
+    combined = None
+    try:
+        yld_files = [f for f in os.listdir(ydd_dir) if f.endswith(".yld.xml")]
+    except Exception as e:
+        logger.warning(f"Could not list directory {ydd_dir}: {e}")
+        return None
+
+    for fname in yld_files:
+        # Skip the merge's own yld (already checked, doesn't exist)
+        if fname == f"{ydd_name}.yld.xml":
+            continue
+        candidate = os.path.join(ydd_dir, fname)
+        try:
+            # Peek at root tag without fully parsing the file
+            root_tag = None
+            for event, elem in ET_peek.iterparse(candidate, events=('start',)):
+                root_tag = elem.tag
+                break
+            if root_tag != "RDR2ClothDictionary":
+                continue
+
+            loaded = RDR2ClothDictionary.from_xml(ET_peek.parse(candidate).getroot())
+            if len(loaded) == 0:
+                continue
+            logger.info(f"Found yld for merge: {candidate} ({len(loaded)} cloth items)")
+            for item in loaded:
+                item._yld_source_path = candidate
+            if combined is None:
+                combined = loaded
+            else:
+                for item in loaded:
+                    combined.append(item)
+        except Exception as e:
+            logger.warning(f"Failed to load yld {candidate}: {e}")
+
+    return combined
 
 
 def make_yld_filepath(ydd_filepath: str) -> str:

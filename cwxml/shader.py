@@ -343,7 +343,11 @@ class ShaderDef(ElementTree):
                     if "TexCoord" in field_name:
                         names.add(field_name)
         elif self.game == SollumzGame.RDR:
-            num_texcoords = max(semantic.count("T") for semantic in self.semantics.values)
+            if self.semantics.values:
+                num_texcoords = max((semantic.count("T") for semantic in self.semantics.values), default=0)
+            else:
+                # ModRDRShaders.xml has no Semantics — include all UV channels
+                num_texcoords = 2
             for i in range(num_texcoords):
                 names.add(f"TexCoord{i}")
 
@@ -358,7 +362,10 @@ class ShaderDef(ElementTree):
                     if "TexCoord" in field_name:
                         indices.add(int(field_name[8:]))
         elif self.game == SollumzGame.RDR:
-            num_texcoords = max(semantic.count("T") for semantic in self.semantics.values)
+            if self.semantics.values:
+                num_texcoords = max((semantic.count("T") for semantic in self.semantics.values), default=0)
+            else:
+                num_texcoords = 2
             for i in range(num_texcoords):
                 indices.add(i)
 
@@ -373,7 +380,10 @@ class ShaderDef(ElementTree):
                     if "Colour" in field_name:
                         names.add(field_name)
         elif self.game == SollumzGame.RDR:
-            num_colors = max(semantic.count("C") for semantic in self.semantics.values)
+            if self.semantics.values:
+                num_colors = max((semantic.count("C") for semantic in self.semantics.values), default=0)
+            else:
+                num_colors = 2
             for i in range(num_colors):
                 names.add(f"Colour{i}")
 
@@ -388,7 +398,10 @@ class ShaderDef(ElementTree):
                     if "Colour" in field_name:
                         indices.add(int(field_name[6:]))
         elif self.game == SollumzGame.RDR:
-            num_colors = max(semantic.count("C") for semantic in self.semantics.values)
+            if self.semantics.values:
+                num_colors = max((semantic.count("C") for semantic in self.semantics.values), default=0)
+            else:
+                num_colors = 2
             for i in range(num_colors):
                 indices.add(i)
 

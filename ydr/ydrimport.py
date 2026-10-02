@@ -29,14 +29,31 @@ from ..tools import jenkhash
 
 def import_ydr(filepath: str):
     import_settings = get_import_settings()
-
     name = get_filename(filepath)
     ydr_xml = YDR.from_xml_file(filepath)
     
-    if import_settings.import_as_asset:
-        return create_drawable_as_asset(ydr_xml, name, filepath)
+    # Force RDR2 mode
+    set_import_export_current_game(SollumzGame.RDR)
 
-    return create_drawable_obj(ydr_xml, filepath, name, game=ydr_xml.game)
+    # Create the object
+    obj = create_drawable_obj(ydr_xml, filepath, name, game=SollumzGame.RDR)
+
+    # BRUTE FORCE LINK: If it exists in data but not in scene, force it in
+    if obj:
+        if obj.name not in bpy.context.collection.objects:
+            bpy.context.collection.objects.link(obj)
+        
+        # Ensure it's visible and selected
+        obj.hide_viewport = False
+        obj.hide_render = False
+        bpy.context.view_layer.objects.active = obj
+        obj.select_set(True)
+        
+        # Force a dependency graph update (important for 4.4)
+        bpy.context.view_layer.update()
+        
+    print(f"Successfully forced link for {name}")
+    return obj
 
 
 def create_drawable_obj(drawable_xml: Drawable, filepath: str, name: Optional[str] = None, split_by_group: bool = False, external_armature: Optional[bpy.types.Object] = None, external_bones: Optional[list[Bone]] = None, materials: Optional[list[bpy.types.Material]] = None, game: SollumzGame = SollumzGame.GTA):
@@ -154,7 +171,7 @@ def create_lod_meshes(model_data: ModelData, model_obj: bpy.types.Object, materi
             bonemapping = None
             if current_game() == SollumzGame.RDR:
                 bonemapping = model_data.bone_mapping[lod_level]
-            mesh_builder.create_vertex_groups(model_obj, bones, current_game(), bonemapping)
+            mesh_builder.create_vertex_groups(model_obj, bones, current_game(), bonemapping, lod_level=str(lod_level).split(".")[-1].lower())
 
     lods.set_highest_lod_active()
 
@@ -474,8 +491,10 @@ def create_bpy_bone(bone_xml: Bone, armature: bpy.types.Armature):
     return bone_xml.name
 
 
-def set_bone_properties(bone_xml: Bone, armature: bpy.types.Armature):
-    bl_bone = armature.bones[bone_xml.name]
+def set_bone_properties(bone_xml: Bone, armature: bpy.types.Armature, bone_name: str | None = None):
+    # bone_name: the name Blender actually gave the bone, when it had to differ from the
+    # file's (a clash with an existing bone gets a .001 suffix).
+    bl_bone = armature.bones[bone_name or bone_xml.name]
     bl_bone.bone_properties.tag = bone_xml.tag
 
     # LimitRotation and Unk0 have their special meanings, can be deduced if needed when exporting

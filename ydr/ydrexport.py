@@ -254,14 +254,17 @@ def create_model_xml(
         cloth_export_context().diagnostics.drawable_model_obj_name = model_obj.name
 
     geometries = create_geometries_xml(
-        model_obj, mesh_eval, materials, armature_obj, char_cloth_xml, mesh_domain_override, parent_obj
+        model_obj, mesh_eval, materials, armature_obj, char_cloth_xml, mesh_domain_override, parent_obj, lod_level
     )
     model_xml.geometries = geometries
 
     if current_game() == SollumzGame.RDR:
         if parent_obj is not None and parent_obj.sollum_type == SollumType.DRAWABLE_DICTIONARY and bones and model_obj.vertex_groups:
+            lod_key = str(lod_level).split(".")[-1].lower() if lod_level is not None else "high"
+            from .vertex_buffer_builder import get_rdr_effective_bone_mapping
             bone_by_vgroup = try_get_bone_tag_by_vgroup(model_obj, armature_obj)
-            model_xml.bone_mapping = [bone_tag for bone_tag in bone_by_vgroup.values()]
+            model_xml.bone_mapping = get_rdr_effective_bone_mapping(
+                mesh_eval, model_obj, bone_by_vgroup, bones, lod_key)
         else:
             delattr(model_xml, "bone_mapping")
 
@@ -317,6 +320,42 @@ def set_model_xml_properties(model_obj: bpy.types.Object, lod_level: LODLevel,bo
             model_xml.flags = 1
 
 
+def _mesh_requires_face_corner_normals(mesh: bpy.types.Mesh, tolerance: float = 1e-6) -> bool:
+    """Whether exporting this mesh on the vertex domain would throw away normal detail.
+
+    The vertex domain keeps a single normal per vertex, so a mesh carrying split normals
+    -- hard edges, or custom normals authored to fix shading after an edit -- comes out
+    smoothed in-game. Detecting that lets the caller force the face corner domain, which
+    is what people mean by "normals looked fine in Blender but wrong in-game".
+
+    Vectorised rather than walking the loops in Python: these meshes reach tens of
+    thousands of corners and this runs once per model per LOD.
+    """
+    if mesh is None or len(mesh.loops) == 0:
+        return False
+
+    if bool(getattr(mesh, "has_custom_normals", False)):
+        return True
+
+    if bpy.app.version < (4, 1, 0):
+        mesh.calc_normals_split()
+
+    num_loops = len(mesh.loops)
+    loop_vert_inds = np.empty(num_loops, dtype=np.int32)
+    loop_normals = np.empty(num_loops * 3, dtype=np.float32)
+    mesh.loops.foreach_get("vertex_index", loop_vert_inds)
+    mesh.loops.foreach_get("normal", loop_normals)
+    loop_normals = loop_normals.reshape((num_loops, 3))
+
+    # Compare every corner's normal against the first corner seen for the same vertex.
+    unique_verts, first_loop_of_vert = np.unique(loop_vert_inds, return_index=True)
+    reference_loop = np.zeros(int(unique_verts.max()) + 1, dtype=np.int64)
+    reference_loop[unique_verts] = first_loop_of_vert
+    reference_normals = loop_normals[reference_loop[loop_vert_inds]]
+
+    return not np.allclose(loop_normals, reference_normals, atol=tolerance, rtol=0.0)
+
+
 def create_geometries_xml(
     model_obj: bpy.types.Object,
     mesh_eval: bpy.types.Mesh,
@@ -325,6 +364,7 @@ def create_geometries_xml(
     char_cloth_xml: Optional[CharacterCloth],
     mesh_domain_override: Optional[VBBuilderDomain],
     parent_obj: Optional[bpy.types.Object],
+    lod_level=None,
 ) -> list[Geometry]:
     is_cable = is_cable_mesh(mesh_eval)
     if len(mesh_eval.loops) == 0 and not is_cable:  # cable mesh don't have faces, so no loops either
@@ -407,8 +447,23 @@ def create_geometries_xml(
         else:
             bone_by_vgroup = try_get_bone_by_vgroup(model_obj, armature_obj)
 
-    domain = VBBuilderDomain[get_export_settings().mesh_domain] if mesh_domain_override is None else mesh_domain_override
-    vb_builder = VertexBufferBuilder(mesh_eval, bone_by_vgroup, domain, materials, char_cloth_xml, bones, use_bone_mapping)
+    export_settings = get_export_settings()
+
+    if mesh_domain_override is not None:
+        domain = mesh_domain_override
+    elif current_game() == SollumzGame.RDR and _mesh_requires_face_corner_normals(mesh_eval):
+        domain = VBBuilderDomain.FACE_CORNER
+    else:
+        domain = VBBuilderDomain[export_settings.mesh_domain]
+
+    vb_builder = VertexBufferBuilder(
+        mesh_eval, bone_by_vgroup, domain, materials, char_cloth_xml, bones,
+        use_bone_mapping, model_obj, lod_level,
+        preserve_imported_tangents=(
+            current_game() == SollumzGame.RDR
+            and getattr(export_settings, "rdr_preserve_imported_tangents", False)
+        ),
+    )
     total_vert_buffer = vb_builder.build(current_game())
     if domain == VBBuilderDomain.VERTEX:
         # bit dirty to use private data of the builder class, but we need this array here and it is already computed
@@ -490,7 +545,12 @@ def create_geometries_xml(
                         break
             if bone_by_vgroup is not None:
                 if use_bone_mapping:
-                    geom_xml.bone_count = len(bone_by_vgroup)
+                    # BonesCount is the length of BoneMapping in the game files, so it has to
+                    # be derived from the very same list create_model_xml writes out.
+                    lod_key = str(lod_level).split(".")[-1].lower() if lod_level is not None else "high"
+                    from .vertex_buffer_builder import get_rdr_effective_bone_mapping
+                    geom_xml.bone_count = len(get_rdr_effective_bone_mapping(
+                        mesh_eval, model_obj, bone_by_vgroup, bones, lod_key))
                 else:
                     geom_xml.bone_count = len(bones)
             geom_xml.vertices = vert_buffer

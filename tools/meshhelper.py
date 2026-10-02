@@ -12,6 +12,48 @@ from .blenderhelper import get_children_recursive
 from ..cwxml.shader import ShaderManager
 
 
+# Face-corner attributes holding the tangents an RDR2 file shipped with. mesh_builder
+# captures them at import so the exporter can write the originals back instead of the
+# ones Blender recomputes from the UVs, which do not reproduce Rockstar's values and
+# shift how normal-mapped surfaces light. One pair of attributes per tangent layer
+# ("Tangent", "Tangent1", ...): the xyz vector, and the bitangent sign.
+STORED_TANGENT_ATTR_PREFIX = "_sz_tangent_"
+STORED_TANGENT_SIGN_ATTR_PREFIX = "_sz_tsign_"
+
+
+def get_stored_tangent_attr_names(layer_name: str) -> tuple[str, str]:
+    """Attribute names storing the tangent vector and its sign for one tangent layer."""
+    return (f"{STORED_TANGENT_ATTR_PREFIX}{layer_name}",
+            f"{STORED_TANGENT_SIGN_ATTR_PREFIX}{layer_name}")
+
+
+# Property holding the fingerprint below, per LOD, so export can tell whether a mesh's
+# weights are still the ones that came out of the file.
+STORED_WEIGHTS_SIGNATURE_PROP = "sz_orig_weights_sig"
+
+
+def vertex_weights_signature(mesh) -> str:
+    """Fingerprint of every vertex group weight on a mesh.
+
+    RDR2 export writes back the blend data captured at import to guarantee an exact
+    round-trip, which also means it ignores anything the mesh was reweighted to. Comparing
+    this fingerprint against the one taken at import is how export tells the two apart:
+    same fingerprint, nothing was repainted and the original data can be reused; different,
+    and the weights in the mesh are what the user wants exported.
+
+    Per-vertex entries are sorted so the result does not depend on the order Blender
+    happens to hand back a vertex's groups, and weights are quantised well beyond the
+    8 bits the format stores so float noise cannot register as an edit.
+    """
+    import hashlib
+
+    digest = hashlib.blake2b(digest_size=16)
+    for vert in mesh.vertices:
+        entries = sorted((g.group, int(round(g.weight * 65535))) for g in vert.groups)
+        digest.update(repr(entries).encode("utf-8"))
+    return digest.hexdigest()
+
+
 def create_box_from_extents(mesh, bbmin, bbmax):
     # Create box from bbmin and bbmax
     vertices = get_corners_from_extents(bbmin, bbmax)

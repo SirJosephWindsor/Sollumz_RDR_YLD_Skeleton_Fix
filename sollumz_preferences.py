@@ -104,6 +104,19 @@ class SollumzExportSettings(PropertyGroup):
         update=_save_preferences_on_update
     )
 
+    rdr_preserve_imported_tangents: BoolProperty(
+        name="Preserve Imported RDR Tangents",
+        description=(
+            "Export the Rockstar-authored tangents captured at import instead of the ones "
+            "Blender recomputes from the UVs. Keeps normal-mapped surfaces lighting exactly "
+            "as they did in-game. Leave this off if you reshaped the mesh, since the stored "
+            "tangents describe the original geometry. Corners with no stored tangent (newly "
+            "created or joined-in geometry) always use recomputed values"
+        ),
+        default=False,
+        update=_save_preferences_on_update
+    )
+
     mesh_domain: EnumProperty(
         name="Mesh Domain",
         description="Domain considered for exporting meshes",
@@ -154,7 +167,11 @@ class SollumzImportSettings(PropertyGroup):
     import_ext_skeleton: BoolProperty(
         name="Import External Skeleton",
         description="Imports the first found yft skeleton in the same folder as the selected file",
-        default=False,
+        # On by default in this fork. RDR2 drawables are rigged to a skeleton that lives in
+        # a separate yft, so with this off an import produces no armature, no vertex groups
+        # and no bone mapping -- which looks like a broken addon rather than a setting.
+        # Harmless when no yft is present: the import just proceeds without one.
+        default=True,
         update=_save_preferences_on_update
     )
 
@@ -690,6 +707,7 @@ class SollumzAddonPreferences(AddonPreferences):
         _section_header(box, "Drawable")
         box.prop(settings, "apply_transforms")
         box.prop(settings, "export_with_ytyp")
+        box.prop(settings, "rdr_preserve_imported_tangents")
         box.prop(settings, "mesh_domain", expand=True)
 
         _section_header(box, "Fragment")

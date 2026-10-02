@@ -204,6 +204,7 @@ class SOLLUMZ_PT_export_drawable(bpy.types.Panel, SollumzExportSettingsPanel):
     def draw_settings(self, layout: bpy.types.UILayout, settings: SollumzExportSettings):
         layout.prop(settings, "apply_transforms")
         layout.prop(settings, "export_with_ytyp")
+        layout.prop(settings, "rdr_preserve_imported_tangents")
         layout.prop(settings, "mesh_domain", expand=True)
 
 
@@ -496,6 +497,52 @@ class SOLLUMZ_PT_OBJECT_PANEL(bpy.types.Panel):
         else:
             row = layout.row()
             row.prop(obj, "sollum_game_type")
+
+
+class SOLLUMZ_PT_RDR2_CLOTH_SIM_PANEL(bpy.types.Panel):
+    """Shown only on RDR2 cloth simulation meshes, to surface where their yld comes from.
+
+    Export patches the edited positions into the original yld document, so if that source
+    is neither embedded in the .blend nor still on disk, no yld can be written -- which is
+    invisible until you notice the file missing next to the exported ydd.
+    """
+    bl_label = "RDR2 Cloth Simulation"
+    bl_idname = "SOLLUMZ_PT_RDR2_CLOTH_SIM_PANEL"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_context = "object"
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        return obj is not None and bool(obj.get("sz_rdr_cloth_sim"))
+
+    def draw(self, context):
+        import os
+
+        layout = self.layout
+        obj = context.active_object
+
+        col = layout.column(align=True)
+        col.label(text="Cloth item: %s" % obj.get("sz_rdr_cloth_name", "?"))
+        col.label(text="Sim vertices: %d" % len(obj.data.vertices))
+
+        embedded = obj.get("sz_cloth_yld_source")
+        path = obj.get("sz_cloth_yld_path", "")
+
+        box = layout.box()
+        if embedded:
+            box.label(text="YLD embedded in this .blend", icon="CHECKMARK")
+            box.label(text="Exports even if the source file moves.")
+        elif path and os.path.isfile(path):
+            box.label(text="Using the YLD on disk", icon="INFO")
+            box.label(text=os.path.basename(path))
+            box.label(text="Relink to embed it and stop depending on that path.")
+        else:
+            box.label(text="YLD source missing - no yld will be exported!", icon="ERROR")
+            box.label(text=path or "no path set")
+
+        layout.operator("sollumz.relink_cloth_yld", icon="FILE_FOLDER")
 
 
 class SOLLUMZ_PT_ENTITY_PANEL(bpy.types.Panel):

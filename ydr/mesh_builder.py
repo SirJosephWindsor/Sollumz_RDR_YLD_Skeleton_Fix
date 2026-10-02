@@ -7,6 +7,9 @@ from ..tools.meshhelper import (
     create_uv_attr,
     create_color_attr,
     flip_uvs,
+    get_stored_tangent_attr_names,
+    vertex_weights_signature,
+    STORED_WEIGHTS_SIGNATURE_PROP,
 )
 from mathutils import Vector
 from .. import logger
@@ -41,6 +44,7 @@ class MeshBuilder:
         self._has_normals = "Normal" in vertex_arr.dtype.names
         self._has_uvs = any("TexCoord" in name for name in vertex_arr.dtype.names)
         self._has_colors = any("Colour" in name for name in vertex_arr.dtype.names)
+        self._has_tangents = "Tangent" in vertex_arr.dtype.names
 
     def build(self, game: str):
         mesh = bpy.data.meshes.new(self.name)
@@ -64,6 +68,9 @@ class MeshBuilder:
 
         if self._has_colors:
             self.set_mesh_vertex_colors(mesh)
+
+        if self._has_tangents:
+            self.set_mesh_tangents(mesh)
 
         mesh.validate()
 
@@ -113,8 +120,45 @@ class MeshBuilder:
 
             create_color_attr(mesh, color_idx, initial_values=colors[self.ind_arr])
 
-    def create_vertex_groups(self, obj: bpy.types.Object, bones: list[bpy.types.Bone], game: SollumzGame = SollumzGame.GTA, bone_mapping = None):
+    def set_mesh_tangents(self, mesh: bpy.types.Mesh):
+        """Store original tangents as face-corner attributes for exact round-trip on export."""
+        tangent_attrs = [name for name in self.vertex_arr.dtype.names if name.startswith("Tangent")]
+        for attr_name in tangent_attrs:
+            stored_name, sign_name = get_stored_tangent_attr_names(attr_name)
+            tangents_xyzw = self.vertex_arr[attr_name][self.ind_arr]  # (nloops, 4)
+            attr = mesh.attributes.new(stored_name, type="FLOAT_VECTOR", domain="CORNER")
+            attr.data.foreach_set("vector", tangents_xyzw[:, :3].ravel().astype(np.float32))
+            sign_attr = mesh.attributes.new(sign_name, type="FLOAT", domain="CORNER")
+            sign_attr.data.foreach_set("value", tangents_xyzw[:, 3].ravel().astype(np.float32))
+
+    def store_blend_data(self, obj: bpy.types.Object, lod_level: str = "high"):
+        """Store original BlendWeights/BlendIndices as custom properties for exact round-trip.
+        Keyed by LOD level to avoid overwriting between LODs."""
+        has_blend = "BlendWeights" in self.vertex_arr.dtype.names
+        has_blend2 = "BlendWeights1" in self.vertex_arr.dtype.names
+        if not has_blend:
+            return
+        weights = self.vertex_arr["BlendWeights"].tolist()
+        indices = self.vertex_arr["BlendIndices"].tolist()
+        obj[f"sz_orig_blend_weights_{lod_level}"] = [x for row in weights for x in row]
+        obj[f"sz_orig_blend_indices_{lod_level}"] = [x for row in indices for x in row]
+        if has_blend2:
+            weights2 = self.vertex_arr["BlendWeights1"].tolist()
+            indices2 = self.vertex_arr["BlendIndices1"].tolist()
+            obj[f"sz_orig_blend_weights2_{lod_level}"] = [x for row in weights2 for x in row]
+            obj[f"sz_orig_blend_indices2_{lod_level}"] = [x for row in indices2 for x in row]
+
+    def create_vertex_groups(self, obj: bpy.types.Object, bones: list[bpy.types.Bone], game: SollumzGame = SollumzGame.GTA, bone_mapping = None, lod_level: str = "high"):
         vertex_groups: dict[int, bpy.types.VertexGroup] = {}
+
+        # Store bone mapping and original blend data for RDR2 round-trip
+        if game == SollumzGame.RDR:
+            if bone_mapping:
+                obj[f"sz_rdr_bone_mapping_{lod_level}"] = list(bone_mapping)
+                # Also store under generic key for BonesCount fallback
+                obj["sz_rdr_bone_mapping"] = list(bone_mapping)
+                logger.info(f"RDR2: stored bone_mapping with {len(bone_mapping)} entries on '{obj.name}'")
+            self.store_blend_data(obj, lod_level)
 
         def _try_get_bone_by_tag(tag: int) -> bpy.types.Bone | None:
             for bone in bones:
@@ -124,6 +168,8 @@ class MeshBuilder:
 
             return None
 
+
+        cloth_bone_indices: list[int] = []
 
         def create_group(bone_index: int):
             bone_name = f"UNKNOWN_BONE.{bone_index}"
@@ -136,8 +182,16 @@ class MeshBuilder:
                     bone_name = bones[bone_index].name
             elif game == SollumzGame.RDR:
                 if bone_mapping:
-                    if bone_index > len(bone_mapping):
-                        raise Exception(f"Unable to get bone mapping as index {bone_index} is out of range in {bone_mapping}")
+                    if bone_index >= len(bone_mapping):
+                        # Past the end of the bone mapping table. These are RDR2 cloth simulation
+                        # vertex indices, not skeleton bones -- the .yld drives them at runtime.
+                        # Kept as a raw index so the exporter round-trips it; once the yld is
+                        # matched, _rdr2_resolve_cloth_bones renames them to CLOTH_<bone>.N.
+                        # Collected and reported once at the end instead of one line per index.
+                        cloth_bone_indices.append(bone_index)
+                        bone_name = f"UNKNOWN_BONE.{bone_index}"
+                        vgroup = obj.vertex_groups.get(bone_name, None)
+                        return vgroup if vgroup else obj.vertex_groups.new(name=bone_name)
                     tag = bone_mapping[bone_index]
                     bone = _try_get_bone_by_tag(tag)
                     if bone:
@@ -162,6 +216,9 @@ class MeshBuilder:
                     if weight == 0 and bone_ind == 0:
                         continue
 
+                    if bone_ind == 255:
+                        continue  # 255 is a sentinel value meaning "no bone", skip it
+
                     if bone_ind not in vertex_groups:
                         vertex_groups[bone_ind] = create_group(bone_ind)
 
@@ -177,3 +234,17 @@ class MeshBuilder:
             weights2 = self.vertex_arr["BlendWeights1"] / 255
             indices2 = self.vertex_arr["BlendIndices1"]
             create_weights(weights2, indices2)
+
+        if game == SollumzGame.RDR:
+            # Fingerprint the weights as imported. Export reuses the blend data captured
+            # above only while this still matches, so repainting weights in Blender is no
+            # longer silently discarded.
+            obj[f"{STORED_WEIGHTS_SIGNATURE_PROP}_{lod_level}"] = vertex_weights_signature(obj.data)
+
+        if cloth_bone_indices:
+            logger.info(
+                f"'{obj.name}' ({lod_level} LOD): {len(cloth_bone_indices)} vertex groups reference "
+                f"indices {min(cloth_bone_indices)}-{max(cloth_bone_indices)}, past the "
+                f"{len(bone_mapping)}-entry bone mapping. These are RDR2 cloth simulation vertices "
+                f"driven by the .yld, not skeleton bones -- this is expected for cloth meshes."
+            )

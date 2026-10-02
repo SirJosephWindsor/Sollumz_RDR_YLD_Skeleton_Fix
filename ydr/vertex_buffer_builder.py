@@ -14,6 +14,10 @@ from ..tools.meshhelper import (
     get_mesh_used_texcoords_indices,
     get_color_attr_name,
     get_uv_map_name,
+    get_stored_tangent_attr_names,
+    vertex_weights_signature,
+    STORED_TANGENT_ATTR_PREFIX,
+    STORED_WEIGHTS_SIGNATURE_PROP,
 )
 from ..cwxml.drawable import VertexBuffer
 from ..cwxml.cloth import CharacterCloth
@@ -31,6 +35,15 @@ from .. import logger
 
 VGROUP_INVALID_BONE_ID = -1
 VGROUP_CLOTH_ID = -2
+VGROUP_RAW_INDEX_BASE = 0x10000  # raw cloth bone index stored above normal tag range
+
+# Cloth-driven vertex groups. Both forms end in ".N", where N is the cloth simulation
+# vertex index. UNKNOWN_BONE.N is written by create_vertex_groups(), which runs before
+# the yld is known; CLOTH_<bone>.N replaces it once the yld has been matched to the
+# drawable (see _rdr2_resolve_cloth_bones in ydd/yddimport.py). Scenes imported before
+# that renaming existed only have the first form, so both must stay readable here.
+VGROUP_CLOTH_RAW_PREFIX = "UNKNOWN_BONE."
+VGROUP_CLOTH_NAMED_PREFIX = "CLOTH_"
 
 
 def try_get_bone_by_vgroup(obj: bpy.types.Object, armature_obj: bpy.types.Object | None) -> dict[int, int] | None:
@@ -80,6 +93,18 @@ def try_get_bone_tag_by_vgroup(obj: bpy.types.Object, armature_obj: bpy.types.Ob
                 tag_str = group_name[6:]
                 if tag_str.isdecimal():
                     tag = int(tag_str)
+            elif group_name.startswith(VGROUP_CLOTH_RAW_PREFIX):
+                # Cloth physics bone — store raw index as VGROUP_RAW_INDEX_BASE + N
+                # so the exporter can write the raw index directly, bypassing bone_mapping
+                raw_str = group_name[len(VGROUP_CLOTH_RAW_PREFIX):]
+                if raw_str.isdecimal():
+                    tag = VGROUP_RAW_INDEX_BASE + int(raw_str)
+            elif group_name.startswith(VGROUP_CLOTH_NAMED_PREFIX):
+                # Same cloth index, named after the bone driving it: "CLOTH_<bone>.N".
+                # The bone name is only a label, so read N off the end.
+                raw_str = group_name.rsplit(".", 1)[-1]
+                if raw_str.isdecimal():
+                    tag = VGROUP_RAW_INDEX_BASE + int(raw_str)
 
             if tag == -1:
                 unknown_vgroups.append(group_name)
@@ -100,6 +125,62 @@ def try_get_bone_tag_by_vgroup(obj: bpy.types.Object, armature_obj: bpy.types.Ob
         )
 
     return bone_tag_by_vgroup
+
+
+def get_rdr_effective_bone_mapping(mesh, mesh_obj, bone_by_vgroup, bones, lod_level: str) -> list[int]:
+    """The BoneMapping an RDR2 model should be exported with.
+
+    Starts from the mapping stored at import, so a model that was not edited round-trips
+    byte-for-byte, then appends any bone tag the mesh is actually weighted to that the
+    stored mapping does not already cover.
+
+    That append is what makes joined-in geometry work. Blend indices are slots into
+    BoneMapping, so a mesh that gained bones in Blender (an extra hair strand, a pocket,
+    a merged accessory) references slots past the end of the mapping captured at import.
+    The game then resolves a bone that is not there and the model deforms wildly. Writing
+    the stored mapping verbatim in that situation is what caused exactly that bug.
+
+    Callers must all use this same list -- the exported BoneMapping, BonesCount, and the
+    tag->slot table the blend indices are built from have to agree or the indices point
+    at the wrong bones.
+    """
+    stored = mesh_obj.get(f"sz_rdr_bone_mapping_{lod_level}", None)
+    if stored is None:
+        stored = mesh_obj.get("sz_rdr_bone_mapping", None)
+
+    bone_by_vgroup = bone_by_vgroup or {}
+    if stored is not None:
+        mapping = [int(t) for t in stored]
+    else:
+        # No stored mapping (mesh built from scratch): keep the original behaviour of
+        # listing every vertex group, in vertex group order.
+        mapping = [t for t in bone_by_vgroup.values() if t < VGROUP_RAW_INDEX_BASE]
+
+    # Only real armature bones may be appended. Vertex groups that resolve to nothing are
+    # reported as tag 0 by try_get_bone_tag_by_vgroup, and must not silently grow BonesCount.
+    valid_tags = {b.bone_properties.tag for b in bones} if bones else set()
+    if not valid_tags:
+        return mapping
+
+    group_count = len(mesh_obj.vertex_groups)
+    used_groups = set()
+    for vert in mesh.vertices:
+        for grp in vert.groups:
+            if grp.weight > 0.0:
+                used_groups.add(grp.group)
+        if len(used_groups) >= group_count:
+            break  # every group is accounted for, no need to walk the rest of the mesh
+
+    known = set(mapping)
+    for group_index in sorted(used_groups):
+        tag = bone_by_vgroup.get(group_index, None)
+        # Cloth vertex groups carry a raw sim index, not a bone tag, and never belong here.
+        if tag is None or tag >= VGROUP_RAW_INDEX_BASE or tag not in valid_tags or tag in known:
+            continue
+        known.add(tag)
+        mapping.append(tag)
+
+    return mapping
 
 
 def remove_arr_field(name: str, vertex_arr: NDArray):
@@ -198,10 +279,16 @@ class VertexBufferBuilder:
         char_cloth_xml: Optional[CharacterCloth] = None,
         bones: Optional[list[bpy.types.Bone]] = None,
         use_bone_mapping: bool | None = None,
+        mesh_obj: Optional[bpy.types.Object] = None,
+        lod_level=None,
+        preserve_imported_tangents: bool = False,
     ):
         self.mesh = mesh
+        self.mesh_obj = mesh_obj
+        self.lod_level = str(lod_level).split(".")[-1].lower() if lod_level is not None else "high"
         self.domain = domain
         self.materials = materials
+        self._preserve_imported_tangents = preserve_imported_tangents
 
         self._bone_by_vgroup = bone_by_vgroup
         self._has_weights = bone_by_vgroup is not None
@@ -244,11 +331,25 @@ class VertexBufferBuilder:
 
         mesh_attrs["Normal"] = self._get_normals()
 
-        mesh_attrs["Tangent"] = self._get_tangents()
+        # Stored tangents replace the VALUES of the usual layers; they never change which
+        # layers exist. Which layer actually reaches the file is decided later by the
+        # shader's required_tangent set, and some RDR2 shaders declare that empty -- in
+        # which case the exporter strips Tangent/Tangent2/Tangent3 and the file is written
+        # from Tangent1. Emitting only the layers we happen to have stored would drop the
+        # tangent entirely for those shaders, so the full set is always produced.
+        stored_tangents = (
+            self._get_stored_tangents()
+            if self._preserve_imported_tangents and current_game() == SollumzGame.RDR
+            else {}
+        )
+
+        mesh_attrs["Tangent"] = stored_tangents.get("Tangent", None)
+        if mesh_attrs["Tangent"] is None:
+            mesh_attrs["Tangent"] = self._get_tangents()
 
         if current_game() == SollumzGame.RDR:
-            mesh_attrs["Tangent1"] = mesh_attrs["Tangent"].copy()
-            mesh_attrs["Tangent2"] = Vector((1, 0, 0, 0))
+            mesh_attrs["Tangent1"] = stored_tangents.get("Tangent1", mesh_attrs["Tangent"].copy())
+            mesh_attrs["Tangent2"] = stored_tangents.get("Tangent2", Vector((1, 0, 0, 0)))
 
         if self._has_weights:
             data = self._get_weights_indices()
@@ -334,10 +435,79 @@ class VertexBufferBuilder:
 
             return _process_normals(vertex_normals)
 
+    def _weights_match_import(self, lod_key: str) -> bool:
+        """Whether this mesh still carries the weights it was imported with.
+
+        A mismatch means the weights were repainted, transferred or otherwise edited, and
+        the blend data captured at import no longer describes the mesh -- exporting it
+        would throw the edit away.
+
+        Meshes imported before this fingerprint existed have none, and are given the
+        benefit of the doubt so their exports keep behaving as they always have. Those
+        scenes cannot tell an edit from an original, so reweighting them needs a re-import.
+        """
+        if self.mesh_obj is None:
+            return False
+
+        stored_signature = self.mesh_obj.get(f"{STORED_WEIGHTS_SIGNATURE_PROP}_{lod_key}", None)
+        if not stored_signature:
+            logger.info(
+                f"Mesh '{self.mesh.name}' was imported before weight edits could be detected, "
+                f"so its original blend data is being exported. If you have changed its weights, "
+                f"re-import the drawable so they export correctly."
+            )
+            return True
+
+        if vertex_weights_signature(self.mesh) == stored_signature:
+            return True
+
+        logger.info(
+            f"Mesh '{self.mesh.name}' ({lod_key} LOD) has different vertex weights than when it "
+            f"was imported; exporting the weights currently on the mesh."
+        )
+        return False
+
     def _get_weights_indices(self) -> Tuple[NDArray[np.uint32], NDArray[np.uint32]]:
         """Get all BlendWeights and BlendIndices."""
         num_verts = len(self.mesh.vertices)
         bone_by_vgroup = self._bone_by_vgroup
+        use_bone_mapping = self._use_bone_mapping
+
+        # For RDR2, restore original blend data directly from stored arrays.
+        # This guarantees a perfect round-trip for all vertices including cloth physics.
+        #
+        # Only while the mesh still carries the weights it was imported with, though.
+        # Writing this back unconditionally meant repainting weights in Blender had no
+        # effect at all -- the export silently shipped the originals. The vertex count
+        # check below cannot catch that, since reweighting does not change it.
+        if current_game() == SollumzGame.RDR and use_bone_mapping and self.mesh_obj is not None:
+            lod_key = self.lod_level
+            orig_w = self.mesh_obj.get(f"sz_orig_blend_weights_{lod_key}", None)
+            orig_i = self.mesh_obj.get(f"sz_orig_blend_indices_{lod_key}", None)
+            if (orig_w is not None and orig_i is not None and len(orig_w) == num_verts * 4
+                    and self._weights_match_import(lod_key)):
+                weights_arr = np.array(list(orig_w), dtype=np.float32).reshape((num_verts, 4))
+                ind_arr = np.array(list(orig_i), dtype=np.uint32).reshape((num_verts, 4))
+
+                orig_w2 = self.mesh_obj.get(f"sz_orig_blend_weights2_{lod_key}", None)
+                orig_i2 = self.mesh_obj.get(f"sz_orig_blend_indices2_{lod_key}", None)
+                if orig_w2 is not None and orig_i2 is not None and len(orig_w2) == num_verts * 4:
+                    weights_arr2 = np.array(list(orig_w2), dtype=np.float32).reshape((num_verts, 4))
+                    ind_arr2 = np.array(list(orig_i2), dtype=np.uint32).reshape((num_verts, 4))
+                else:
+                    weights_arr2 = np.zeros((num_verts, 4), dtype=np.float32)
+                    ind_arr2 = np.zeros((num_verts, 4), dtype=np.uint32)
+
+                weights_arr = np.clip(weights_arr, 0, 255).astype(np.uint8)
+                weights_arr2 = np.clip(weights_arr2, 0, 255).astype(np.uint8)
+
+                if self.domain == VBBuilderDomain.FACE_CORNER:
+                    return (
+                        weights_arr[self._loop_to_vert_inds], ind_arr[self._loop_to_vert_inds],
+                        weights_arr2[self._loop_to_vert_inds], ind_arr2[self._loop_to_vert_inds],
+                    )
+                else:
+                    return weights_arr, ind_arr, weights_arr2, ind_arr2
 
         if current_game() == SollumzGame.GTA:
             ind_arr = np.zeros((num_verts, 4), dtype=np.uint32)
@@ -349,7 +519,16 @@ class VertexBufferBuilder:
         cloth_bind_verts = []
         ungrouped_verts = 0
 
-        use_bone_mapping = self._use_bone_mapping
+        # Build tag->slot lookup from stored bone mapping per lod level
+        stored_tag_to_slot = {}
+        if use_bone_mapping and current_game() == SollumzGame.RDR and self.mesh_obj is not None:
+            # Must match the mapping ydrexport writes as BoneMapping/BonesCount, otherwise
+            # these slots index a different bone than the game will look up.
+            effective_mapping = get_rdr_effective_bone_mapping(
+                self.mesh, self.mesh_obj, bone_by_vgroup, self._bones, self.lod_level)
+            if effective_mapping:
+                stored_tag_to_slot = {int(tag): slot for slot, tag in enumerate(effective_mapping)}
+
         for i, vert in enumerate(self.mesh.vertices):
             groups = self._get_sorted_vertex_group_elements(vert)
             if not groups:
@@ -361,21 +540,36 @@ class VertexBufferBuilder:
                 continue
 
             for j, grp in enumerate(groups):
+                tag = bone_by_vgroup[grp.group]
+                # Check if this is a cloth physics bone (raw index sentinel)
+                is_raw = tag >= VGROUP_RAW_INDEX_BASE
+                raw_idx = tag - VGROUP_RAW_INDEX_BASE if is_raw else 0
+
                 if j < 4:
                     weights_arr[i][j] = grp.weight
                     if current_game() == SollumzGame.GTA:
-                        ind_arr[i][j] = bone_by_vgroup[grp.group]
+                        ind_arr[i][j] = tag
                     elif current_game() == SollumzGame.RDR:
-                        if use_bone_mapping:
-                            ind_arr[i][j] = grp.group
+                        if is_raw:
+                            ind_arr[i][j] = raw_idx  # write raw cloth bone index directly
+                        elif use_bone_mapping:
+                            if stored_tag_to_slot:
+                                ind_arr[i][j] = stored_tag_to_slot.get(tag, grp.group)
+                            else:
+                                ind_arr[i][j] = grp.group
                         else:
-                            ind_arr[i][j] = bone_by_vgroup[grp.group]
+                            ind_arr[i][j] = tag
                 elif current_game() == SollumzGame.RDR and j >= 4 and j < 8:
                     weights_arr[i][j] = grp.weight
-                    if use_bone_mapping:
-                        ind_arr[i][j] = grp.group
+                    if is_raw:
+                        ind_arr[i][j] = raw_idx  # write raw cloth bone index directly
+                    elif use_bone_mapping:
+                        if stored_tag_to_slot:
+                            ind_arr[i][j] = stored_tag_to_slot.get(tag, grp.group)
+                        else:
+                            ind_arr[i][j] = grp.group
                     else:
-                        ind_arr[i][j] = bone_by_vgroup[grp.group]
+                        ind_arr[i][j] = tag
                 else:
                     break
 
@@ -595,7 +789,14 @@ class VertexBufferBuilder:
 
         return uv_layers
 
-    def _get_tangents(self):
+    def _to_export_domain(self, face_corner_arr: NDArray) -> NDArray:
+        """Convert a face-corner array to whichever domain is being exported."""
+        if self.domain == VBBuilderDomain.VERTEX:
+            return face_corner_arr[self._vert_to_first_loop]
+        return face_corner_arr
+
+    def _compute_tangents_face_corner(self) -> NDArray[np.float32]:
+        """Tangents as Blender derives them from the UVs, on the face corner domain."""
         mesh = self.mesh
         num_loops = len(mesh.loops)
 
@@ -614,11 +815,72 @@ class VertexBufferBuilder:
         bitangent_signs = np.reshape(bitangent_signs, (-1, 1))
 
         if current_game() == SollumzGame.GTA:
-            tangents_and_sign = np.concatenate((tangents, bitangent_signs), axis=1)
-        elif current_game() == SollumzGame.RDR:
-            tangents_and_sign = np.concatenate((tangents, bitangent_signs * -1), axis=1)
+            return np.concatenate((tangents, bitangent_signs), axis=1)
+        return np.concatenate((tangents, bitangent_signs * -1), axis=1)
 
-        if self.domain == VBBuilderDomain.VERTEX:
-            tangents_and_sign = tangents_and_sign[self._vert_to_first_loop]
+    def _get_tangents(self):
+        return self._to_export_domain(self._compute_tangents_face_corner())
 
-        return tangents_and_sign
+    def _get_stored_tangents(self) -> dict[str, NDArray[np.float32]]:
+        """Tangents captured from the source file at import, keyed by layer name.
+
+        Blender recomputes tangents from the UVs, which does not reproduce the values
+        Rockstar shipped, so a plain round-trip subtly changes how normal-mapped
+        surfaces light. mesh_builder stores the originals per face corner at import and
+        this reads them back.
+
+        Corners the stored data cannot account for -- geometry joined in or created in
+        Blender, which comes back as a zero vector -- fall back to the recomputed
+        tangent for that corner alone. A zero tangent renders as a black seam in-game,
+        so an edited mesh still exports sane values everywhere.
+
+        Returns an empty dict if nothing usable is stored, in which case the caller
+        should compute tangents as normal.
+        """
+        mesh = self.mesh
+        num_loops = len(mesh.loops)
+        if num_loops == 0:
+            return {}
+
+        layer_names = sorted(
+            attr.name[len(STORED_TANGENT_ATTR_PREFIX):]
+            for attr in mesh.attributes
+            if attr.name.startswith(STORED_TANGENT_ATTR_PREFIX)
+        )
+
+        computed = None
+        layers: dict[str, NDArray[np.float32]] = {}
+        for layer_name in layer_names:
+            vec_name, sign_name = get_stored_tangent_attr_names(layer_name)
+            vec_attr = mesh.attributes.get(vec_name, None)
+            sign_attr = mesh.attributes.get(sign_name, None)
+            if vec_attr is None or sign_attr is None:
+                continue
+            if vec_attr.domain != "CORNER" or vec_attr.data_type != "FLOAT_VECTOR":
+                continue
+            if sign_attr.domain != "CORNER" or sign_attr.data_type != "FLOAT":
+                continue
+            if len(vec_attr.data) != num_loops or len(sign_attr.data) != num_loops:
+                continue
+
+            xyz = np.empty(num_loops * 3, dtype=np.float32)
+            sign = np.empty(num_loops, dtype=np.float32)
+            vec_attr.data.foreach_get("vector", xyz)
+            sign_attr.data.foreach_get("value", sign)
+            xyzw = np.concatenate(
+                (xyz.reshape((num_loops, 3)), sign.reshape((-1, 1))), axis=1)
+
+            missing = np.linalg.norm(xyzw[:, :3], axis=1) < 1e-6
+            num_missing = int(missing.sum())
+            if num_missing:
+                if computed is None:
+                    computed = self._compute_tangents_face_corner()
+                xyzw[missing] = computed[missing]
+                logger.info(
+                    f"Mesh '{mesh.name}': {num_missing} of {num_loops} face corners had no "
+                    f"stored '{layer_name}' and fell back to recomputed tangents."
+                )
+
+            layers[layer_name] = self._to_export_domain(xyzw)
+
+        return layers
