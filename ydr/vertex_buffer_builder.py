@@ -127,18 +127,42 @@ def try_get_bone_tag_by_vgroup(obj: bpy.types.Object, armature_obj: bpy.types.Ob
     return bone_tag_by_vgroup
 
 
+def rdr_stored_weights_state(mesh, mesh_obj, lod_level: str) -> str:
+    """Whether RDR2 export will write the blend data captured at import for this mesh.
+
+    Returns "missing" (nothing usable was stored), "legacy" (stored, but imported before
+    weight edits could be detected -- reused as-is), "match" (weights unchanged since
+    import -- reused) or "edited" (weights changed -- rebuilt from the vertex groups).
+
+    The blend index writer and the BoneMapping writer both decide from this, so they can
+    never disagree about which slots the indices refer to.
+    """
+    if mesh_obj is None:
+        return "missing"
+    orig_w = mesh_obj.get(f"sz_orig_blend_weights_{lod_level}", None)
+    orig_i = mesh_obj.get(f"sz_orig_blend_indices_{lod_level}", None)
+    if orig_w is None or orig_i is None or len(orig_w) != len(mesh.vertices) * 4:
+        return "missing"
+    stored_signature = mesh_obj.get(f"{STORED_WEIGHTS_SIGNATURE_PROP}_{lod_level}", None)
+    if not stored_signature:
+        return "legacy"
+    return "match" if vertex_weights_signature(mesh) == stored_signature else "edited"
+
+
 def get_rdr_effective_bone_mapping(mesh, mesh_obj, bone_by_vgroup, bones, lod_level: str) -> list[int]:
     """The BoneMapping an RDR2 model should be exported with.
 
-    Starts from the mapping stored at import, so a model that was not edited round-trips
-    byte-for-byte, then appends any bone tag the mesh is actually weighted to that the
-    stored mapping does not already cover.
+    A model whose weights were not touched keeps the mapping stored at import, so it
+    round-trips byte-for-byte -- the blend indices written back for it are slots into
+    exactly that list. Any bone tag the mesh is weighted to that the stored mapping does
+    not cover is appended, which is what makes joined-in geometry work when the stored
+    blend data is not reused.
 
-    That append is what makes joined-in geometry work. Blend indices are slots into
-    BoneMapping, so a mesh that gained bones in Blender (an extra hair strand, a pocket,
-    a merged accessory) references slots past the end of the mapping captured at import.
-    The game then resolves a bone that is not there and the model deforms wildly. Writing
-    the stored mapping verbatim in that situation is what caused exactly that bug.
+    Once the weights have been edited, the blend indices are rebuilt from the vertex
+    groups anyway, so the mapping is rebuilt with them: only the bones the mesh is
+    actually weighted to, sorted by tag the way the game's own files are. Without this,
+    vertex groups deleted in Blender lingered in BoneMapping and new ones were tacked on
+    at the end out of order. Meshes bound to cloth keep the stored order regardless.
 
     Callers must all use this same list -- the exported BoneMapping, BonesCount, and the
     tag->slot table the blend indices are built from have to agree or the indices point
@@ -171,9 +195,20 @@ def get_rdr_effective_bone_mapping(mesh, mesh_obj, bone_by_vgroup, bones, lod_le
         if len(used_groups) >= group_count:
             break  # every group is accounted for, no need to walk the rest of the mesh
 
+    used_tags = [bone_by_vgroup.get(group_index, None) for group_index in sorted(used_groups)]
+    uses_cloth = any(tag is not None and tag >= VGROUP_RAW_INDEX_BASE for tag in used_tags)
+
+    if not uses_cloth and rdr_stored_weights_state(mesh, mesh_obj, lod_level) in ("edited", "missing"):
+        # A tag the stored mapping listed stays usable even if the armature lacks the bone
+        # (e.g. a BONE.#<tag> vertex group), exactly as it was before rebuilding.
+        allowed = valid_tags | set(mapping)
+        rebuilt = sorted({tag for tag in used_tags
+                          if tag is not None and tag < VGROUP_RAW_INDEX_BASE and tag in allowed})
+        if rebuilt:
+            return rebuilt
+
     known = set(mapping)
-    for group_index in sorted(used_groups):
-        tag = bone_by_vgroup.get(group_index, None)
+    for tag in used_tags:
         # Cloth vertex groups carry a raw sim index, not a bone tag, and never belong here.
         if tag is None or tag >= VGROUP_RAW_INDEX_BASE or tag not in valid_tags or tag in known:
             continue
@@ -446,25 +481,21 @@ class VertexBufferBuilder:
         benefit of the doubt so their exports keep behaving as they always have. Those
         scenes cannot tell an edit from an original, so reweighting them needs a re-import.
         """
-        if self.mesh_obj is None:
-            return False
-
-        stored_signature = self.mesh_obj.get(f"{STORED_WEIGHTS_SIGNATURE_PROP}_{lod_key}", None)
-        if not stored_signature:
+        state = rdr_stored_weights_state(self.mesh, self.mesh_obj, lod_key)
+        if state == "legacy":
             logger.info(
                 f"Mesh '{self.mesh.name}' was imported before weight edits could be detected, "
                 f"so its original blend data is being exported. If you have changed its weights, "
                 f"re-import the drawable so they export correctly."
             )
             return True
-
-        if vertex_weights_signature(self.mesh) == stored_signature:
+        if state == "match":
             return True
-
-        logger.info(
-            f"Mesh '{self.mesh.name}' ({lod_key} LOD) has different vertex weights than when it "
-            f"was imported; exporting the weights currently on the mesh."
-        )
+        if state == "edited":
+            logger.info(
+                f"Mesh '{self.mesh.name}' ({lod_key} LOD) has different vertex weights than when it "
+                f"was imported; exporting the weights currently on the mesh."
+            )
         return False
 
     def _get_weights_indices(self) -> Tuple[NDArray[np.uint32], NDArray[np.uint32]]:
