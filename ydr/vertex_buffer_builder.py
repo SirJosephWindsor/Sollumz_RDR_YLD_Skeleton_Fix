@@ -149,6 +149,33 @@ def rdr_stored_weights_state(mesh, mesh_obj, lod_level: str) -> str:
     return "match" if vertex_weights_signature(mesh) == stored_signature else "edited"
 
 
+def rdr_stored_non_bone_vertex_mask(mesh_obj, lod_level: str, num_verts: int):
+    """Vertices whose imported blend data is not bone skinning, or None if there are none.
+
+    Cloth-driven vertices (and some hair) use the blend fields for other data: the first
+    index is the 255 marker, the others are cloth sim vertex numbers, and the weights are
+    cloth blend factors that do not add up to 255. Import still turns them into ordinary
+    vertex groups, so once a mesh's weights are edited and rebuilt from its vertex groups,
+    these vertices have to keep their stored data or the yld no longer drives them.
+
+    Only usable while the mesh has the vertex count it was imported with.
+    """
+    if mesh_obj is None:
+        return None
+    orig_w = mesh_obj.get(f"sz_orig_blend_weights_{lod_level}", None)
+    orig_i = mesh_obj.get(f"sz_orig_blend_indices_{lod_level}", None)
+    if orig_w is None or orig_i is None or len(orig_w) != num_verts * 4:
+        return None
+    weights = np.array(list(orig_w), dtype=np.int64).reshape((num_verts, 4))
+    indices = np.array(list(orig_i), dtype=np.int64).reshape((num_verts, 4))
+    total = weights.sum(axis=1)
+    orig_w2 = mesh_obj.get(f"sz_orig_blend_weights2_{lod_level}", None)
+    if orig_w2 is not None and len(orig_w2) == num_verts * 4:
+        total = total + np.array(list(orig_w2), dtype=np.int64).reshape((num_verts, 4)).sum(axis=1)
+    mask = (indices[:, 0] == 255) & (total != 255)
+    return mask if mask.any() else None
+
+
 def get_rdr_effective_bone_mapping(mesh, mesh_obj, bone_by_vgroup, bones, lod_level: str) -> list[int]:
     """The BoneMapping an RDR2 model should be exported with.
 
@@ -196,7 +223,8 @@ def get_rdr_effective_bone_mapping(mesh, mesh_obj, bone_by_vgroup, bones, lod_le
             break  # every group is accounted for, no need to walk the rest of the mesh
 
     used_tags = [bone_by_vgroup.get(group_index, None) for group_index in sorted(used_groups)]
-    uses_cloth = any(tag is not None and tag >= VGROUP_RAW_INDEX_BASE for tag in used_tags)
+    uses_cloth = (any(tag is not None and tag >= VGROUP_RAW_INDEX_BASE for tag in used_tags)
+                  or rdr_stored_non_bone_vertex_mask(mesh_obj, lod_level, len(mesh.vertices)) is not None)
 
     if not uses_cloth and rdr_stored_weights_state(mesh, mesh_obj, lod_level) in ("edited", "missing"):
         # A tag the stored mapping listed stays usable even if the armature lacks the bone
@@ -723,6 +751,36 @@ class VertexBufferBuilder:
             #             diag_bindings.append(ClothCharDiagMeshBinding(co, v0, v1, v2, n))
             #
             #     cloth_export_context().diagnostics.mesh_bindings = diag_bindings
+
+        if current_game() == SollumzGame.RDR and use_bone_mapping:
+            # Weights were rebuilt from the vertex groups because they were edited. Vertices
+            # the yld drives were never bone-skinned, so put their original data back --
+            # normalising it as bone weights is what broke the cloth after any weight edit.
+            non_bone = rdr_stored_non_bone_vertex_mask(self.mesh_obj, self.lod_level, num_verts)
+            if non_bone is not None:
+                lod_key = self.lod_level
+                orig = [self.mesh_obj.get(f"sz_orig_blend_{name}_{lod_key}", None)
+                        for name in ("weights", "indices", "weights2", "indices2")]
+                weights_arr[non_bone] = np.array(list(orig[0]), dtype=weights_arr.dtype).reshape((num_verts, 4))[non_bone]
+                ind_arr[non_bone] = np.array(list(orig[1]), dtype=ind_arr.dtype).reshape((num_verts, 4))[non_bone]
+                if orig[2] is not None and orig[3] is not None and len(orig[2]) == num_verts * 4:
+                    weights_arr2[non_bone] = np.array(list(orig[2]), dtype=weights_arr2.dtype).reshape((num_verts, 4))[non_bone]
+                    ind_arr2[non_bone] = np.array(list(orig[3]), dtype=ind_arr2.dtype).reshape((num_verts, 4))[non_bone]
+                else:
+                    weights_arr2[non_bone] = 0
+                    ind_arr2[non_bone] = 0
+                logger.info(
+                    f"Mesh '{self.mesh.name}' ({lod_key} LOD): kept the original cloth data of "
+                    f"{int(non_bone.sum())} cloth-driven vertices; weights were rebuilt for the rest."
+                )
+            elif self.mesh_obj is not None and self.mesh_obj.get(f"sz_orig_blend_indices_{self.lod_level}") is not None:
+                orig_i = self.mesh_obj[f"sz_orig_blend_indices_{self.lod_level}"]
+                if len(orig_i) != num_verts * 4 and any(int(x) == 255 for x in list(orig_i)[0::4]):
+                    logger.warning(
+                        f"Mesh '{self.mesh.name}' ({self.lod_level} LOD) had cloth-driven vertices when "
+                        f"imported, but its vertex count has changed since, so their cloth data cannot be "
+                        f"matched back up. Its cloth may not move correctly in-game."
+                    )
 
         if current_game() == SollumzGame.GTA:
             if self.domain == VBBuilderDomain.FACE_CORNER:
