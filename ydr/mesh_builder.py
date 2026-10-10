@@ -148,6 +148,29 @@ class MeshBuilder:
             obj[f"sz_orig_blend_weights2_{lod_level}"] = [x for row in weights2 for x in row]
             obj[f"sz_orig_blend_indices2_{lod_level}"] = [x for row in indices2 for x in row]
 
+        self._mark_cloth_driven_vertices(obj)
+
+    def _mark_cloth_driven_vertices(self, obj: bpy.types.Object):
+        """Flag the vertices the cloth simulation drives in a point attribute.
+
+        Their blend data starts with the 255 marker and is not bone skinning (see
+        ydr/rdr_cloth_binding.py). The attribute shows which vertices follow the cloth and
+        can be edited (Mesh > Set Attribute) before exporting with cloth re-binding.
+        """
+        from .rdr_cloth_binding import CLOTH_DRIVEN_ATTR
+
+        indices = self.vertex_arr["BlendIndices"]
+        weights = self.vertex_arr["BlendWeights"].astype(np.int64)
+        total = weights.sum(axis=1)
+        if "BlendWeights1" in self.vertex_arr.dtype.names:
+            total = total + self.vertex_arr["BlendWeights1"].astype(np.int64).sum(axis=1)
+        driven = (indices[:, 0] == 255) & (total != 255)
+        mesh = obj.data
+        if not driven.any() or len(mesh.vertices) != len(driven):
+            return
+        attr = mesh.attributes.get(CLOTH_DRIVEN_ATTR) or mesh.attributes.new(CLOTH_DRIVEN_ATTR, "INT", "POINT")
+        attr.data.foreach_set("value", driven.astype(np.int32))
+
     def create_vertex_groups(self, obj: bpy.types.Object, bones: list[bpy.types.Bone], game: SollumzGame = SollumzGame.GTA, bone_mapping = None, lod_level: str = "high"):
         vertex_groups: dict[int, bpy.types.VertexGroup] = {}
 

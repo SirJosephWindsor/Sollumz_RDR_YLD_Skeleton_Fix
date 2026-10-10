@@ -43,6 +43,8 @@ def import_yft(filepath: str):
 
     if isinstance(yft_xml, RDRFragment):
         set_import_export_current_game(SollumzGame.RDR)
+        from ..ydr.rdr_textures import prefetch_for_import
+        prefetch_for_import(non_hi_filepath, [d for d in (getattr(yft_xml, "drawable", None),) if d is not None])
 
     # Import the _hi.yft.xml if it exists
     hi_xml = YFT.from_xml_file(hi_filepath) if os.path.exists(hi_filepath) else None

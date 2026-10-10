@@ -29,6 +29,17 @@ def create_tint_nodes(
     links.new(mix.outputs[0], bsdf.inputs["Base Color"])
 
 
+# Eye shaders pack their maps differently from the rest of the ped:
+#  - the albedo alpha marks the iris; it is not transparency (as alpha it hid the whites of
+#    the eyes). ped_standard_eye_cap, the glossy layer over the eye, really is transparent.
+#  - the material map's blue channel is 0, not ambient occlusion (as AO it turned them black).
+EYE_SHADERS = {"ped_standard_eye", "ped_standard_eye_emissive", "ped_standard_eye_retroreflect"}
+
+# Hair, beards, eyebrows: alpha-tested strands, shown Dithered rather than Blended.
+HAIR_SHADERS = {"ped_standard_hair", "ped_standard_hair_alpha", "ped_standard_hair_cloth",
+                "ped_standard_hair_lod", "ped_standard_hair_normal", "ped_hair_cutout_alpha"}
+
+
 def RDR_create_basic_shader_nodes(b: ShaderBuilder):
     shader = b.shader
     filename = b.filename
@@ -120,6 +131,10 @@ def RDR_create_basic_shader_nodes(b: ShaderBuilder):
                 texture = link_diffuses(b, texture, texture2)
             else:
                 link_diffuse(b, texture)
+                if filename in EYE_SHADERS:
+                    for link in list(texture.outputs["Alpha"].links):
+                        if link.to_node == bsdf and link.to_socket.name == "Alpha":
+                            node_tree.links.remove(link)
     else:
         create_decal_nodes(b, texture, decalflag)
 
@@ -134,7 +149,7 @@ def RDR_create_basic_shader_nodes(b: ShaderBuilder):
         # else:
         #     link_normal(b, bumptex)
     if use_spec:
-        link_specular(b, spectex)
+        link_specular(b, spectex, use_ao=filename not in EYE_SHADERS)
     else:
         bsdf.inputs["Specular IOR Level"].default_value = 0
 
@@ -157,16 +172,29 @@ def RDR_create_basic_shader_nodes(b: ShaderBuilder):
     # link value parameters
     link_value_shader_parameters(b)
 
+    if blend_mode in ("BLEND", "CLIP") and filename in HAIR_SHADERS:
+        # Hair and beards are thousands of overlapping alpha cards: Blender's Blended mode
+        # sorts them per object and draws them in the wrong order, Dithered (alpha hashed)
+        # does not.
+        blend_mode = "HASHED"
+
     if bpy.app.version < (4, 2, 0):
         mat.blend_method = blend_mode
     else:
-        mat.surface_render_method = "BLENDED" if blend_mode != "OPAQUE" else "DITHERED"
+        mat.surface_render_method = "BLENDED" if blend_mode in ("BLEND", "CLIP") else "DITHERED"
 
 
-def link_specular(b: ShaderBuilder, spctex):
+def link_specular(b: ShaderBuilder, spctex, use_ao: bool = True):
     node_tree = b.node_tree
     bsdf = b.bsdf
     links = node_tree.links
+
+    if not use_ao:
+        separate_rgb = node_tree.nodes.new(type='ShaderNodeSeparateColor')
+        links.new(spctex.outputs["Color"], separate_rgb.inputs["Color"])
+        links.new(separate_rgb.outputs["Red"], bsdf.inputs["Metallic"])
+        links.new(separate_rgb.outputs["Green"], bsdf.inputs["Roughness"])
+        return
 
     other_mix = try_get_node(node_tree, "ShaderNodeMixRGB")
     mix = node_tree.nodes.new("ShaderNodeMixRGB")

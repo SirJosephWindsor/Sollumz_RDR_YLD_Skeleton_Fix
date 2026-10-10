@@ -25,6 +25,7 @@ from .properties import DrawableModelProperties
 from .render_bucket import RenderBucket
 from .. import logger
 from ..tools import jenkhash
+from .shader_materials_RDR import EYE_SHADERS
 
 
 def import_ydr(filepath: str):
@@ -34,6 +35,9 @@ def import_ydr(filepath: str):
     
     # Force RDR2 mode
     set_import_export_current_game(SollumzGame.RDR)
+
+    from .rdr_textures import prefetch_for_import
+    prefetch_for_import(filepath, [ydr_xml])
 
     # Create the object
     obj = create_drawable_obj(ydr_xml, filepath, name, game=SollumzGame.RDR)
@@ -297,6 +301,13 @@ def lookup_texture_file(texture_name: str, model_textures_directory: Optional[Pa
         if found_texture_path is not None:
             return found_texture_path
 
+    # RDR2: textures fetched from the game (ydr/rdr_textures.py)
+    if current_game() == SollumzGame.RDR and getattr(get_import_settings(), "rdr_auto_textures", True):
+        from .rdr_textures import cache_dir
+        found_texture_path = _lookup_in_directory(Path(cache_dir()), False)
+        if found_texture_path is not None:
+            return found_texture_path
+
     # Texture still not found
     return None
 
@@ -313,6 +324,14 @@ def is_non_color_texture(shader_filename: str, param_name: str):
 
 
 def shader_item_to_material(shader: Shader, shader_group: ShaderGroup, filepath: str):
+    material = _shader_item_to_material(shader, shader_group, filepath)
+    if current_game() == SollumzGame.RDR:
+        from .rdr_tint import setup_on_import
+        setup_on_import(material, filepath)
+    return material
+
+
+def _shader_item_to_material(shader: Shader, shader_group: ShaderGroup, filepath: str):
     texture_folder = Path(os.path.dirname(filepath) + "\\" + os.path.basename(filepath)[:-8])
 
     material = None
@@ -367,6 +386,11 @@ def shader_item_to_material(shader: Shader, shader_group: ShaderGroup, filepath:
 
                     if is_non_color_texture(filename, param.name):
                         n.image.colorspace_settings.is_data = True
+
+                    if current_game() == SollumzGame.RDR and param.name == "diffusetex" and filename in EYE_SHADERS:
+                        # The eye albedo's alpha is the iris mask: with Blender's default alpha
+                        # handling the colour under alpha 0 (the whites of the eyes) reads as black.
+                        n.image.alpha_mode = "CHANNEL_PACKED"
 
                     # rdr check if we should set tint mix to 0.95
                     if param.name == "tintpalettetex" and n.image is not None:

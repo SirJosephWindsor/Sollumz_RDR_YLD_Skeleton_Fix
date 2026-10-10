@@ -842,6 +842,12 @@ class SOLLUMZ_PT_TXTPARAMS_PANEL(bpy.types.Panel):
         if mat is None:
             return
 
+        from .rdr_refresh_textures import is_rdr_context, SOLLUMZ_OT_rdr_refresh_textures
+        if is_rdr_context(context):
+            row = layout.row()
+            row.alignment = "RIGHT"
+            row.operator(SOLLUMZ_OT_rdr_refresh_textures.bl_idname, icon="FILE_REFRESH")
+
         nodes = collect_parameter_nodes(mat, lambda n: isinstance(n, bpy.types.ShaderNodeTexImage) and n.is_sollumz)
         for n in nodes:
             SPLIT_FACTOR = 0.2

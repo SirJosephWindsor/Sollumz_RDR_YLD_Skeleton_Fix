@@ -463,6 +463,10 @@ def create_geometries_xml(
             current_game() == SollumzGame.RDR
             and getattr(export_settings, "rdr_preserve_imported_tangents", False)
         ),
+        cloth_rebind_mode=(
+            getattr(export_settings, "rdr_cloth_rebind", "AUTO")
+            if current_game() == SollumzGame.RDR else "OFF"
+        ),
     )
     total_vert_buffer = vb_builder.build(current_game())
     if domain == VBBuilderDomain.VERTEX:

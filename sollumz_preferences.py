@@ -104,6 +104,26 @@ class SollumzExportSettings(PropertyGroup):
         update=_save_preferences_on_update
     )
 
+    rdr_cloth_rebind: EnumProperty(
+        name="RDR Cloth Binding",
+        description=(
+            "How cloth-driven vertices of RDR2 cloth items (coats, capes, chaps, hair...) are "
+            "attached to the cloth simulation mesh on export"
+        ),
+        items=(
+            ("AUTO", "Auto",
+             "Recalculate the attachment only for cloth items whose cloth part or simulation mesh "
+             "was edited (moved, reshaped, vertices added or removed). Unedited items export "
+             "exactly as imported"),
+            ("ALWAYS", "Always",
+             "Recalculate the attachment for every cloth item"),
+            ("OFF", "Off",
+             "Always reuse the attachment captured at import (Sollumz 2.7.2-sirjoseph.3 behaviour)"),
+        ),
+        default="AUTO",
+        update=_save_preferences_on_update
+    )
+
     rdr_preserve_imported_tangents: BoolProperty(
         name="Preserve Imported RDR Tangents",
         description=(
@@ -172,6 +192,85 @@ class SollumzImportSettings(PropertyGroup):
         # and no bone mapping -- which looks like a broken addon rather than a setting.
         # Harmless when no yft is present: the import just proceeds without one.
         default=True,
+        update=_save_preferences_on_update
+    )
+
+    rdr_builtin_skeletons: BoolProperty(
+        name="Use Built-in RDR Skeletons",
+        description=(
+            "When there is no meta_base .yft.xml next to the RDR2 .ydd.xml, use the matching "
+            "skeleton that ships with the add-on (every meta_base of the game). The item's "
+            "own character is used when known (cs_dutch -> meta_base_dutch, player_zero -> "
+            "meta_base_player), otherwise meta_base_male/female. A meta_base file in the "
+            "folder always takes priority"
+        ),
+        default=True,
+        update=_save_preferences_on_update
+    )
+
+    rdr_game_cloth: BoolProperty(
+        name="Fetch Missing RDR Cloth (YLD)",
+        description=(
+            "Cloth physics files (.yld) an RDR2 import needs that are not next to the file are "
+            "taken from the game through your CodeX install -- for a merge, the cloth of each item "
+            "inside it. The game's copy that matches the drawable is used, and it exports like a "
+            ".yld.xml you placed yourself. Needs CodeX with its RDR2 game folder set"
+        ),
+        default=True,
+        update=_save_preferences_on_update
+    )
+    rdr_auto_textures: BoolProperty(
+        name="Fetch Missing RDR Textures",
+        description=(
+            "Textures an RDR2 import needs that are not next to the file or in the shared texture "
+            "folders are extracted from the game through your CodeX install (the high resolution "
+            "version when there is one) into the texture cache, and applied automatically. Needs "
+            "CodeX with its RDR2 game folder set"
+        ),
+        default=True,
+        update=_save_preferences_on_update
+    )
+
+    rdr_tint_preview: BoolProperty(
+        name="Preview RDR Tints",
+        description=(
+            "Show imported hair, beards and eyebrows in the colours the game gives them, "
+            "using the game's palette and tints for that texture. Other tintable textures (the "
+            "green/orange/blue ones) can be previewed with Add Tint Preview under "
+            "Material > Sollumz > Texture Parameters > RDR2 Tint Preview. Preview only: never exported"
+        ),
+        default=True,
+        update=_save_preferences_on_update
+    )
+
+    rdr_codex_folder: StringProperty(
+        name="CodeX Folder",
+        description="Folder of your CodeX install (the one with CodeX.Games.RDR2.dll). Leave empty to find it automatically",
+        subtype="DIR_PATH",
+        default="",
+        update=_save_preferences_on_update
+    )
+
+    rdr_game_folder: StringProperty(
+        name="RDR2 Game Folder",
+        description=(
+            "Your Red Dead Redemption 2 install (the folder with RDR2.exe), read through CodeX for the "
+            "textures and cloth. Leave empty to find it automatically: the folder CodeX saved, then "
+            "Steam, Rockstar Games Launcher and Epic Games installs"
+        ),
+        subtype="DIR_PATH",
+        default="",
+        update=_save_preferences_on_update
+    )
+
+    rdr_texture_cache: StringProperty(
+        name="Texture Cache",
+        description=(
+            "Where textures fetched from the game are kept and reused. Leave empty for "
+            "%LOCALAPPDATA%\\SollumzRDR\\TextureCache"
+        ),
+        subtype="DIR_PATH",
+        default="",
         update=_save_preferences_on_update
     )
 
@@ -684,6 +783,17 @@ class SollumzAddonPreferences(AddonPreferences):
         box.prop(settings, "split_by_group")
         _section_header(box, "Drawable Dictionary")
         box.prop(settings, "import_ext_skeleton")  # Drawable Dictionary
+        box.prop(settings, "rdr_builtin_skeletons")
+        box.prop(settings, "rdr_game_cloth")
+
+        _section_header(box, "RDR2 Textures")
+        box.prop(settings, "rdr_auto_textures")
+        col = box.column()
+        col.enabled = settings.rdr_auto_textures
+        col.prop(settings, "rdr_tint_preview")
+        col.prop(settings, "rdr_codex_folder")
+        col.prop(settings, "rdr_game_folder")
+        col.prop(settings, "rdr_texture_cache")
 
         _section_header(box, "YTYP")
         box.prop(settings, "ytyp_mlo_instance_entities")
@@ -708,6 +818,7 @@ class SollumzAddonPreferences(AddonPreferences):
         box.prop(settings, "apply_transforms")
         box.prop(settings, "export_with_ytyp")
         box.prop(settings, "rdr_preserve_imported_tangents")
+        box.prop(settings, "rdr_cloth_rebind")
         box.prop(settings, "mesh_domain", expand=True)
 
         _section_header(box, "Fragment")

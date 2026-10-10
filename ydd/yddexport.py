@@ -18,6 +18,9 @@ def export_ydd(ydd_obj: bpy.types.Object, filepath: Optional[str]) -> bool:
     """If filepath is None, a dry run is done and no files are written."""
     export_settings = get_export_settings()
 
+    from ..ydr.rdr_cloth_binding import reset_cloth_export_state
+    reset_cloth_export_state()
+
     with cloth_enter_export_context(ydd_obj):
         # Export a cloth dictionary .yld.xml if there is any cloth in the drawable dictionary
         yld_xml = cloth_char_export_dictionary(ydd_obj)
@@ -270,15 +273,39 @@ def _prompt_relink_cloth_yld(sim_obj: bpy.types.Object):
         pass  # prompting is a convenience; the logged error already explains the problem
 
 
+def _cloth_sim_belongs_to(sim_obj: bpy.types.Object, ydd_obj: bpy.types.Object) -> bool:
+    """Whether a cloth sim mesh (kept at the top of the scene, not under its ydd) belongs to
+    the drawable dictionary being exported."""
+    import os
+    from ..ydr.rdr_cloth_binding import find_drawable_for_cloth_sim
+
+    drawable = find_drawable_for_cloth_sim(sim_obj)
+    if drawable is not None:
+        obj = drawable
+        while obj is not None:
+            if obj == ydd_obj:
+                return True
+            obj = obj.parent
+        return False
+    # Older scenes without a resolvable drawable: the yld is named after its ydd...
+    src = os.path.basename(sim_obj.get("sz_cloth_yld_path", "")).lower()
+    if src:
+        return src.split(".")[0] == ydd_obj.name.split(".")[0].lower()
+    # ...and with a single drawable dictionary in the .blend it can only be that one.
+    ydds = [o for o in bpy.data.objects if o.sollum_type == SollumType.DRAWABLE_DICTIONARY]
+    return len(ydds) == 1
+
+
 def _export_rdr2_cloth_sim_meshes(ydd_obj: bpy.types.Object, ydd_filepath: str):
     """Find any cloth sim mesh objects, update vertex positions in the yld, and write it."""
     import os, shutil
     from xml.etree import ElementTree as ET
     from .yddimport import make_yld_filepath
 
-    # Find all cloth sim mesh objects
+    # Find the cloth sim mesh objects of this drawable dictionary (not every one in the .blend)
     sim_objs = [obj for obj in bpy.data.objects
-                if obj.get("sz_rdr_cloth_sim") and obj.get("sz_rdr_cloth_name")]
+                if obj.get("sz_rdr_cloth_sim") and obj.get("sz_rdr_cloth_name")
+                and _cloth_sim_belongs_to(obj, ydd_obj)]
 
     if not sim_objs:
         return
@@ -390,6 +417,16 @@ def _export_rdr2_cloth_sim_meshes(ydd_obj: bpy.types.Object, ydd_filepath: str):
             mesh_data.vertices = new_verts
             mesh_data.sync_vertices2()
             mesh_data.write_to_controller_xml(target_controller)
+
+            if getattr(get_export_settings(), "rdr_cloth_rebind", "AUTO") != "OFF":
+                from ..ydr.rdr_cloth_binding import (
+                    find_drawable_for_cloth_sim, recorded_morph_points, write_morph_positions)
+                drawable_obj = find_drawable_for_cloth_sim(sim_obj)
+                points = recorded_morph_points(drawable_obj.name) if drawable_obj is not None else None
+                if points is not None and write_morph_positions(target_controller, points):
+                    logger.info(
+                        f"Cloth '{cloth_name}': rebuilt the cloth-driven position list "
+                        f"(MorphController) from the exported mesh.")
 
             print(f"[SollumzRDR2] Updated cloth sim '{cloth_name}' ({len(new_verts)} verts)")
             updated = True

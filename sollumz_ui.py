@@ -173,6 +173,17 @@ class SOLLUMZ_PT_import_ydd(bpy.types.Panel, SollumzImportSettingsPanel):
 
     def draw_settings(self, layout: bpy.types.UILayout, settings: SollumzImportSettings):
         layout.prop(settings, "import_ext_skeleton")
+        row = layout.row()
+        row.enabled = settings.import_ext_skeleton
+        row.prop(settings, "rdr_builtin_skeletons")
+        layout.prop(settings, "rdr_game_cloth")
+        layout.prop(settings, "rdr_auto_textures")
+        col = layout.column()
+        col.enabled = settings.rdr_auto_textures
+        col.prop(settings, "rdr_tint_preview")
+        col.prop(settings, "rdr_codex_folder")
+        col.prop(settings, "rdr_game_folder")
+        col.prop(settings, "rdr_texture_cache")
 
 
 class SOLLUMZ_PT_import_ymap(bpy.types.Panel, SollumzImportSettingsPanel):
@@ -205,6 +216,7 @@ class SOLLUMZ_PT_export_drawable(bpy.types.Panel, SollumzExportSettingsPanel):
         layout.prop(settings, "apply_transforms")
         layout.prop(settings, "export_with_ytyp")
         layout.prop(settings, "rdr_preserve_imported_tangents")
+        layout.prop(settings, "rdr_cloth_rebind")
         layout.prop(settings, "mesh_domain", expand=True)
 
 

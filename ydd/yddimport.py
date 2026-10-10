@@ -33,6 +33,10 @@ def import_ydd(filepath: str):
     ydd_xml = YDD.from_xml_file(filepath)
     set_import_export_current_game(ydd_xml.game)
 
+    if ydd_xml.game == SollumzGame.RDR:
+        from ..ydr.rdr_textures import prefetch_for_import
+        prefetch_for_import(filepath, getattr(ydd_xml, "drawables", None) or [])
+
     # Import the cloth .yld.xml if it exists (both GTA and RDR)
     yld_filepath = make_yld_filepath(filepath)
     if os.path.exists(yld_filepath):
@@ -50,10 +54,24 @@ def import_ydd(filepath: str):
         yld_xml = _find_yld_files_in_folder(filepath)
         logger.info(f"Folder scan complete, yld_xml={yld_xml is not None}")
         if yld_xml is None:
-            logger.warning(f"No yld file found at: {yld_filepath}")
+            logger.info(f"No yld file next to the ydd ({yld_filepath}); most items have no cloth.")
+
+    # RDR2: cloth files that are not next to the .ydd are taken from the game -- per drawable,
+    # so a merge gets the cloth of each item inside it (see ydd/rdr_game_cloth.py).
+    if ydd_xml.game == SollumzGame.RDR and getattr(import_settings, "rdr_game_cloth", True):
+        from .rdr_game_cloth import find_game_cloth
+        from ..cwxml.cloth import RDR2ClothDictionary
+        if yld_xml is None or isinstance(yld_xml, RDR2ClothDictionary):
+            matched = {(c.name or "").lower() for c in yld_xml} if yld_xml is not None else set()
+            game_items = find_game_cloth(getattr(ydd_xml, "drawables", None) or [], matched)
+            if game_items:
+                if yld_xml is None:
+                    yld_xml = RDR2ClothDictionary()
+                for item in game_items:
+                    yld_xml.append(item)
 
     if import_settings.import_ext_skeleton:
-        skel_yft = load_external_skeleton(filepath)
+        skel_yft = load_external_skeleton(filepath, ydd_xml)
 
         if skel_yft is not None and skel_yft.drawable.skeleton is not None:
             if current_game() == SollumzGame.GTA:
@@ -64,19 +82,53 @@ def import_ydd(filepath: str):
     return create_ydd_obj(ydd_xml, filepath, yld_xml, None)
 
 
-def load_external_skeleton(ydd_filepath: str) -> Optional[Fragment]:
-    """Read first yft at ydd_filepath into a Fragment"""
+def load_external_skeleton(ydd_filepath: str, ydd_xml=None) -> Optional[Fragment]:
+    """The external skeleton for a ydd: a .yft.xml in its folder, or for RDR2 when there is
+    none, the matching built-in meta_base skeleton (see ydd/rdr_skeleton_library.py)."""
     directory = os.path.dirname(ydd_filepath)
 
-    yft_filepath = get_first_yft_path(directory)
+    rdr = ydd_xml is not None and getattr(ydd_xml, "game", None) == SollumzGame.RDR
+    if not rdr:
+        yft_filepath = get_first_yft_path(directory)
+        if yft_filepath is None:
+            logger.warning(f"Could not find external skeleton yft in directory '{directory}'.")
+            return None
+        logger.info(f"Using '{yft_filepath}' as external skeleton...")
+        return YFT.from_xml_file(yft_filepath)
 
-    if yft_filepath is None:
+    from . import rdr_skeleton_library as library
+
+    drawables = list(getattr(ydd_xml, "drawables", None) or [])
+    drawable_names = [str(getattr(d, "name", "") or "") for d in drawables]
+    file_stem = os.path.basename(ydd_filepath).split(".")[0]
+    try:
+        required = library.drawable_required_tags(drawables)
+    except Exception:
+        required = set()
+
+    yft_filepath = None
+    try:
+        yft_filepath = library.find_folder_skeleton(directory, file_stem, drawable_names, required)
+    except Exception:
+        yft_filepath = get_first_yft_path(directory)
+    if yft_filepath is not None:
+        logger.info(f"Using '{yft_filepath}' as external skeleton...")
+        return YFT.from_xml_file(yft_filepath)
+
+    if not get_import_settings().rdr_builtin_skeletons or not library.builtin_available():
         logger.warning(f"Could not find external skeleton yft in directory '{directory}'.")
         return None
 
-    logger.info(f"Using '{yft_filepath}' as external skeleton...")
-
-    return YFT.from_xml_file(yft_filepath)
+    name, why = library.choose_builtin_skeleton(file_stem, drawable_names, required)
+    if name is None:
+        logger.warning(f"Could not find external skeleton yft in directory '{directory}', "
+                       f"and no built-in skeleton matches '{file_stem}'.")
+        return None
+    logger.info(
+        f"No skeleton .yft.xml next to '{os.path.basename(ydd_filepath)}': using the built-in "
+        f"{name} ({why}). Put a meta_base .yft.xml in the folder to use a different one."
+    )
+    return library.load_skeleton_fragment(name)
 
 
 def get_first_yft_path(directory: str) -> Optional[str]:
@@ -206,7 +258,8 @@ def RDR_create_ydd_obj_ext_skel(ydd_xml: DrawableDictionary, filepath: str, exte
                 cloth = next((c for c in yld_xml if c.name == drawable_xml.name or c.name == drawable_xml.hash), None)
                 if cloth is not None:
                     _create_rdr2_cloth_sim_mesh(drawable_obj, cloth, external_armature)
-                    _rdr2_resolve_cloth_bones(drawable_obj, cloth, external_armature)
+                    if not _rdr2_cloth_vertex_weights_from_sim(drawable_obj, cloth, external_armature):
+                        _rdr2_resolve_cloth_bones(drawable_obj, cloth, external_armature)
                 else:
                     logger.warning(f"RDR2 yld: no cloth item matched drawable '{drawable_xml.name}' / '{drawable_xml.hash}'")
 
@@ -528,6 +581,96 @@ def create_merged_armature(name, skeleton_arr):
 
 
 
+def _rdr2_cloth_vertex_weights_from_sim(drawable_obj: Object, cloth, armature_obj: Object = None) -> bool:
+    """Give the drawable's cloth-driven vertices the bone weights the cloth really follows.
+
+    Cloth-driven vertices store a cloth binding in their blend data (255, then three sim
+    vertex numbers), which geometry import can only read as bone slots -- so they came in
+    weighted to whatever bones those numbers happened to hit (an elbow on a coat tail).
+    The yld skins every sim vertex to bones (Controller/BoneWeightsInds), so each cloth
+    vertex is given the blend of its three sim vertices' bone weights instead. Posing in
+    Blender then moves the cloth parts with the right bones.
+
+    Display/posing only: the cloth binding captured at import is what gets exported, and
+    the weights fingerprint is retaken here so this does not count as a weight edit.
+    Returns False when the yld has no usable skinning (the old naming is used then).
+    """
+    from ..ydr.rdr_cloth_binding import sim_bone_skinning, cloth_vertex_bone_weights
+    from ..ydr.vertex_buffer_builder import rdr_stored_non_bone_vertex_mask
+    from ..tools.meshhelper import STORED_WEIGHTS_SIGNATURE_PROP, vertex_weights_signature
+    from ..sollumz_properties import LODLevel
+
+    skin = sim_bone_skinning(getattr(cloth.controller, "_xml_element", None))
+    if skin is None:
+        return False
+    tags, sim_weights, sim_indices = skin
+
+    mesh_objs = [obj for obj in drawable_obj.children_recursive if obj.type == "MESH"]
+    if armature_obj is None or armature_obj.type != "ARMATURE":
+        armature_obj = next((arm for arm in (obj.find_armature() for obj in mesh_objs) if arm), None)
+    bone_name_by_tag = {b.bone_properties.tag: b.name for b in armature_obj.data.bones} if armature_obj else {}
+
+    def lod_key(lod_level):
+        return str(lod_level).split(".")[-1].lower()
+
+    changed = 0
+    for obj in mesh_objs:
+        lods = obj.sz_lods
+        targets = []
+        for lod_level in LODLevel:
+            mesh = lods.get_lod(lod_level).mesh
+            if mesh is None:
+                continue
+            key = lod_key(lod_level)
+            num_verts = len(mesh.vertices)
+            mask = rdr_stored_non_bone_vertex_mask(obj, key, num_verts)
+            if mask is None:
+                continue
+            blend_i = np.array(list(obj[f"sz_orig_blend_indices_{key}"]), dtype=np.int64).reshape((num_verts, 4))
+            blend_w = np.array(list(obj[f"sz_orig_blend_weights_{key}"]), dtype=np.float64).reshape((num_verts, 4))
+            weights, valid = cloth_vertex_bone_weights(blend_i[mask], blend_w[mask], sim_weights, sim_indices, len(tags))
+            verts = np.nonzero(mask)[0][valid]
+            if len(verts):
+                targets.append((lod_level, verts, weights[valid]))
+        if not targets:
+            continue
+
+        # Each LOD is its own mesh with its own vertex group list (Blender keeps vertex
+        # group names on the mesh), so everything below is done per LOD, with it active.
+        current_lod = lods.active_lod_level
+        for lod_level, verts, weights in targets:
+            lods.active_lod_level = lod_level
+            vert_list = verts.tolist()
+            for vgroup in obj.vertex_groups:
+                vgroup.remove(vert_list)
+            for bone, tag in enumerate(tags):
+                column = weights[:, bone]
+                used = np.nonzero(column > 0)[0]
+                if not len(used):
+                    continue
+                name = bone_name_by_tag.get(tag, f"BONE.#{tag}")
+                vgroup = obj.vertex_groups.get(name) or obj.vertex_groups.new(name=name)
+                for k in used:
+                    vgroup.add([vert_list[k]], float(column[k]), "REPLACE")
+            changed += len(vert_list)
+
+            # Groups only the misread cloth data used are empty now.
+            used_groups = {g.group for vert in obj.data.vertices for g in vert.groups}
+            for vgroup in [g for g in obj.vertex_groups if g.index not in used_groups]:
+                obj.vertex_groups.remove(vgroup)
+
+            # This must not read as a weight edit at export: retake the fingerprint.
+            prop = f"{STORED_WEIGHTS_SIGNATURE_PROP}_{lod_key(lod_level)}"
+            if obj.get(prop):
+                obj[prop] = vertex_weights_signature(obj.data)
+        lods.active_lod_level = current_lod
+
+    if changed:
+        logger.info(f"RDR2 cloth: weighted {changed} cloth-driven vertices of '{drawable_obj.name}' "
+                    f"to the bones of '{cloth.name}'")
+    return True
+
+
 def _rdr2_resolve_cloth_bones(drawable_obj: Object, cloth, armature_obj: Object = None):
     """Name the drawable's cloth vertex groups after the bone that drives them.
 
@@ -629,6 +772,8 @@ def _create_rdr2_cloth_sim_mesh(drawable_obj: Object, cloth, armature_obj: Objec
     # Tag so exporter knows this is a cloth sim mesh
     sim_obj["sz_rdr_cloth_sim"] = True
     sim_obj["sz_rdr_cloth_name"] = cloth.name
+    # Which drawable this cloth drives (an object reference, so it survives renaming).
+    sim_obj["sz_rdr_cloth_drawable"] = drawable_obj
     # Store the yld source path so exporter knows which file to update
     yld_source = getattr(cloth, '_yld_source_path', None)
     logger.info(f"RDR2 cloth sim: _yld_source_path = {yld_source}")
@@ -739,7 +884,8 @@ def create_ydd_obj(ydd_xml: DrawableDictionary, filepath: str, yld_xml: Optional
                 cloth = next((c for c in yld_xml if c.name == drawable_xml.name or c.name == drawable_xml.hash), None)
                 if cloth is not None:
                     _create_rdr2_cloth_sim_mesh(drawable_obj, cloth, external_armature)
-                    _rdr2_resolve_cloth_bones(drawable_obj, cloth, external_armature)
+                    if not _rdr2_cloth_vertex_weights_from_sim(drawable_obj, cloth, external_armature):
+                        _rdr2_resolve_cloth_bones(drawable_obj, cloth, external_armature)
             else:
                 # GTA: full cloth mesh creation
                 cloth = next((c for c in yld_xml if c.name == drawable_xml.name), None)
