@@ -88,6 +88,10 @@ def cloth_points(drawable_xml) -> Optional[tuple[np.ndarray, int]]:
             if "BlendWeights1" in data.dtype.names:
                 total = total + np.asarray(data["BlendWeights1"], dtype=np.int64).sum(axis=1)
             mask = (indices[:, 0] == 255) & (total != 255)
+            if "BlendIndices1" in data.dtype.names:
+                # sim vertices past 255: high byte in the second index set
+                indices = indices.copy()
+                indices[:, 1:4] += 256 * np.asarray(data["BlendIndices1"], dtype=np.int64)[:, 1:4]
             if mask.any():
                 points.append(np.asarray(data["Position"], dtype=np.float64)[mask])
                 max_index = max(max_index, int(indices[mask][:, 1:4].max()))

@@ -7,7 +7,7 @@ from collections import defaultdict
 import re
 from bpy_extras.io_utils import ImportHelper
 from mathutils import Matrix, Quaternion
-from .sollumz_helper import SOLLUMZ_OT_base, find_sollumz_parent
+from .sollumz_helper import SOLLUMZ_OT_base, SollumzExportError, find_sollumz_parent
 from .sollumz_properties import SollumType, SOLLUMZ_UI_NAMES, BOUND_TYPES, TimeFlagsMixin, ArchetypeType, LODLevel, SollumzGame
 from .sollumz_preferences import get_export_settings
 from .cwxml.drawable import YDR, YDD
@@ -260,6 +260,10 @@ class SOLLUMZ_OT_export_assets(bpy.types.Operator, TimedOperator):
                         if op_log.has_warnings_or_errors:
                             logger.info(f"Failed to export '{obj.name}', ERRORS found! Please check the Info Log for details.")
                             any_warnings_or_errors = True
+                except SollumzExportError as ex:
+                    logger.error(f"Error exporting: {filepath or obj.name}\n{ex}")
+                    any_warnings_or_errors = True
+                    return {"CANCELLED"}
                 except:
                     logger.error(f"Error exporting: {filepath or obj.name} \n {traceback.format_exc()}")
                     any_warnings_or_errors = True

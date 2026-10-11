@@ -219,6 +219,16 @@ class SollumzImportSettings(PropertyGroup):
         default=True,
         update=_save_preferences_on_update
     )
+    rdr_micro_detail: BoolProperty(
+        name="Preview RDR Micro-Detail",
+        description=(
+            "Show the game's tiling micro-detail (skin pores, fabric weave) on ped materials, as "
+            "their _mb map selects it from the game's detail atlas. Fetched through CodeX. Preview "
+            "only: it is never exported"
+        ),
+        default=True,
+        update=_save_preferences_on_update
+    )
     rdr_auto_textures: BoolProperty(
         name="Fetch Missing RDR Textures",
         description=(
@@ -791,6 +801,7 @@ class SollumzAddonPreferences(AddonPreferences):
         col = box.column()
         col.enabled = settings.rdr_auto_textures
         col.prop(settings, "rdr_tint_preview")
+        col.prop(settings, "rdr_micro_detail")
         col.prop(settings, "rdr_codex_folder")
         col.prop(settings, "rdr_game_folder")
         col.prop(settings, "rdr_texture_cache")

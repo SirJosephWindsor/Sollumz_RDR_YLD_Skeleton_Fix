@@ -181,6 +181,7 @@ class SOLLUMZ_PT_import_ydd(bpy.types.Panel, SollumzImportSettingsPanel):
         col = layout.column()
         col.enabled = settings.rdr_auto_textures
         col.prop(settings, "rdr_tint_preview")
+        col.prop(settings, "rdr_micro_detail")
         col.prop(settings, "rdr_codex_folder")
         col.prop(settings, "rdr_game_folder")
         col.prop(settings, "rdr_texture_cache")

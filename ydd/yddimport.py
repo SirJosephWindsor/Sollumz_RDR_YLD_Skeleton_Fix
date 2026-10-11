@@ -595,7 +595,7 @@ def _rdr2_cloth_vertex_weights_from_sim(drawable_obj: Object, cloth, armature_ob
     the weights fingerprint is retaken here so this does not count as a weight edit.
     Returns False when the yld has no usable skinning (the old naming is used then).
     """
-    from ..ydr.rdr_cloth_binding import sim_bone_skinning, cloth_vertex_bone_weights
+    from ..ydr.rdr_cloth_binding import sim_bone_skinning, cloth_vertex_bone_weights, join_sim_indices
     from ..ydr.vertex_buffer_builder import rdr_stored_non_bone_vertex_mask
     from ..tools.meshhelper import STORED_WEIGHTS_SIGNATURE_PROP, vertex_weights_signature
     from ..sollumz_properties import LODLevel
@@ -627,6 +627,9 @@ def _rdr2_cloth_vertex_weights_from_sim(drawable_obj: Object, cloth, armature_ob
             if mask is None:
                 continue
             blend_i = np.array(list(obj[f"sz_orig_blend_indices_{key}"]), dtype=np.int64).reshape((num_verts, 4))
+            blend_i2 = obj.get(f"sz_orig_blend_indices2_{key}", None)
+            if blend_i2 is not None and len(blend_i2) == num_verts * 4:
+                blend_i = join_sim_indices(blend_i, np.array(list(blend_i2), dtype=np.int64))
             blend_w = np.array(list(obj[f"sz_orig_blend_weights_{key}"]), dtype=np.float64).reshape((num_verts, 4))
             weights, valid = cloth_vertex_bone_weights(blend_i[mask], blend_w[mask], sim_weights, sim_indices, len(tags))
             verts = np.nonzero(mask)[0][valid]
@@ -817,6 +820,21 @@ def _create_rdr2_cloth_sim_mesh(drawable_obj: Object, cloth, armature_obj: Objec
     sim_obj["sz_cloth_constraints"] = pack_constraints(mesh_data.constraints)
     sim_obj["sz_cloth_constraints2"] = pack_constraints(mesh_data.constraints2)
     sim_obj["sz_cloth_tri_indices"] = mesh_data.triangle_indices
+
+    # The item keeps its own copy of the simulation mesh, so its cloth can still be bound
+    # on export after this object was deleted from the scene.
+    try:
+        from ..ydr.rdr_cloth_binding import (
+            CLOTH_DRIVEN_ATTR, SAVED_SIM_TRIS_PROP, SAVED_SIM_VERTS_PROP,
+        )
+        sim_tris = [i for face in faces for i in face]
+        sim_verts = [float(x) for v in verts for x in v]
+        for child in drawable_obj.children_recursive:
+            if child.type == "MESH" and child.data.attributes.get(CLOTH_DRIVEN_ATTR) is not None:
+                child[SAVED_SIM_VERTS_PROP] = sim_verts
+                child[SAVED_SIM_TRIS_PROP] = sim_tris
+    except Exception as e:
+        logger.warning(f"RDR2 cloth sim: could not keep a copy of '{mesh_name}' on the item ({e})")
 
     # Make it semi-transparent and a different color so it's visually distinct
     sim_obj.display_type = 'WIRE'

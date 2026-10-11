@@ -33,8 +33,13 @@ from .cloth_diagnostics import (
 
 from .. import logger
 from .rdr_cloth_binding import (
+    BINDING_ERROR_WARNING,
+    CLOTH_BIND_ATTRS,
     CLOTH_DRIVEN_ATTR,
     EDIT_TOLERANCE,
+    SAVED_SIM_TRIS_PROP,
+    SAVED_SIM_VERTS_PROP,
+    cloth_binding_checksum,
     MOVED_TOLERANCE,
     cloth_mask_from_original_positions,
     compute_cloth_bindings,
@@ -43,7 +48,9 @@ from .rdr_cloth_binding import (
     mesh_point_neighbors,
     nearest_distances,
     original_cloth_state,
+    reconstruct_bound_positions,
     record_morph_points,
+    split_sim_indices,
 )
 
 VGROUP_INVALID_BONE_ID = -1
@@ -189,6 +196,19 @@ def rdr_stored_non_bone_vertex_mask(mesh_obj, lod_level: str, num_verts: int):
     return mask if mask.any() else None
 
 
+def rdr_cloth_driven_vertex_mask(mesh, mesh_obj, lod_level: str):
+    """Vertices the cloth simulation drives, or None: the sz_cloth_driven attribute (follows
+    the vertices through edits), else the blend data captured at import."""
+    num_verts = len(mesh.vertices)
+    attr = mesh.attributes.get(CLOTH_DRIVEN_ATTR)
+    if attr is not None and attr.domain == "POINT" and len(attr.data) == num_verts:
+        values = np.empty(num_verts, dtype=bool if attr.data_type == "BOOLEAN" else np.int32)
+        attr.data.foreach_get("value", values)
+        mask = values != 0
+        return mask if mask.any() else None
+    return rdr_stored_non_bone_vertex_mask(mesh_obj, lod_level, num_verts)
+
+
 def get_rdr_effective_bone_mapping(mesh, mesh_obj, bone_by_vgroup, bones, lod_level: str) -> list[int]:
     """The BoneMapping an RDR2 model should be exported with.
 
@@ -229,7 +249,7 @@ def get_rdr_effective_bone_mapping(mesh, mesh_obj, bone_by_vgroup, bones, lod_le
     # Cloth-driven vertices export their stored cloth binding, not bone slots, so the bones
     # their vertex groups name (given at import from the yld's sim skinning, for posing in
     # Blender) must not grow the mapping.
-    cloth_mask = rdr_stored_non_bone_vertex_mask(mesh_obj, lod_level, len(mesh.vertices))
+    cloth_mask = rdr_cloth_driven_vertex_mask(mesh, mesh_obj, lod_level)
 
     group_count = len(mesh_obj.vertex_groups)
     used_groups = set()
@@ -433,6 +453,29 @@ class VertexBufferBuilder:
             mesh_attrs["Tangent"] = self._get_tangents()
 
         if current_game() == SollumzGame.RDR:
+            for name in ("Normal", "Tangent", "Binormal"):
+                attr = self.mesh.attributes.get("RDRNative" + name)
+                if attr is None:
+                    continue
+                values = np.zeros((len(self.mesh.vertices), 4), dtype=np.float32)
+                xyz = np.empty((len(self.mesh.vertices), 3), dtype=np.float32)
+                attr.data.foreach_get("vector", xyz.ravel())
+                values[:, :3] = xyz
+                w = self.mesh.attributes.get("RDRNative" + name + "W")
+                if w is not None:
+                    component = np.empty(len(self.mesh.vertices), dtype=np.float32)
+                    w.data.foreach_get("value", component)
+                    values[:, 3] = component
+                mesh_attrs[name] = values[self._loop_to_vert_inds] if self.domain == VBBuilderDomain.FACE_CORNER else values
+            if "Binormal" not in mesh_attrs:
+                from ..cwxml.shader import ShaderManager
+                definitions = [ShaderManager.find_shader(m.shader_properties.filename, SollumzGame.RDR)
+                               for m in (self.materials or self.mesh.materials) if m is not None]
+                if any(d is not None and any("Y" in s for s in d.semantics.values) for d in definitions):
+                    values = np.zeros_like(mesh_attrs["Tangent"])
+                    sign = np.where(mesh_attrs["Tangent"][:, 3:4] < 0, -1, 1)
+                    values[:, :3] = np.cross(mesh_attrs["Normal"][:, :3], mesh_attrs["Tangent"][:, :3]) * sign
+                    mesh_attrs["Binormal"] = values
             mesh_attrs["Tangent1"] = stored_tangents.get("Tangent1", mesh_attrs["Tangent"].copy())
             mesh_attrs["Tangent2"] = stored_tangents.get("Tangent2", Vector((1, 0, 0, 0)))
 
@@ -440,8 +483,7 @@ class VertexBufferBuilder:
             self._unmatched_cloth_warning = False
             self._cloth_rebound = False
             data = self._get_weights_indices()
-            if (self._cloth_rebind_mode in ("AUTO", "ALWAYS") and current_game() == SollumzGame.RDR
-                    and self._use_bone_mapping):
+            if current_game() == SollumzGame.RDR and self._use_bone_mapping:
                 data = self._rebind_cloth_vertices(data)
             if self._unmatched_cloth_warning and not self._cloth_rebound:
                 logger.warning(
@@ -586,13 +628,106 @@ class VertexBufferBuilder:
             return "cloth-driven vertices were moved"
         return None
 
-    def _rebind_cloth_vertices(self, data):
-        """Compute the cloth bindings from the current mesh and sim mesh instead of reusing
-        the ones captured at import (see ydr/rdr_cloth_binding.py for the format).
+    def _stored_cloth_bindings(self, num_verts: int):
+        """The binding each vertex was imported with, read from its point attributes:
+        (usable, weights (n, 4), indices (n, 4), import positions (n, 3)), or None for scenes
+        imported before bindings were kept per vertex.
 
-        Mode "AUTO" only does it when the cloth part or the sim was edited, so unedited items
-        export exactly as imported; "ALWAYS" does it regardless. Lets cloth items be
-        reshaped, have vertices added or removed, or be given another item's cloth.
+        `usable` is False for vertices that never had a binding and for new vertices whose
+        interpolated values do not name a triangle (its corners must be whole numbers)."""
+        attrs = [self.mesh.attributes.get(name) for name in CLOTH_BIND_ATTRS]
+        if any(a is None or a.domain != "POINT" or len(a.data) != num_verts for a in attrs):
+            return None
+        kinds = ("FLOAT_VECTOR", "FLOAT_VECTOR", "FLOAT_VECTOR", "FLOAT", "FLOAT_VECTOR")
+        if any(a.data_type != kind for a, kind in zip(attrs, kinds)):
+            return None
+        co = np.empty(num_verts * 3, dtype=np.float32)
+        tri = np.empty(num_verts * 3, dtype=np.float32)
+        w = np.empty(num_verts * 3, dtype=np.float32)
+        off = np.empty(num_verts, dtype=np.float32)
+        check = np.empty(num_verts * 3, dtype=np.float32)
+        attrs[0].data.foreach_get("vector", co)
+        attrs[1].data.foreach_get("vector", tri)
+        attrs[2].data.foreach_get("vector", w)
+        attrs[3].data.foreach_get("value", off)
+        attrs[4].data.foreach_get("vector", check)
+        co, tri, w = co.reshape((-1, 3)), tri.reshape((-1, 3)), w.reshape((-1, 3))
+
+        tri_int = np.rint(tri).astype(np.int64)
+        usable = (np.abs(tri - tri_int).max(axis=1) < 1e-3) & (tri_int.min(axis=1) >= 0)
+        # values blended from other vertices (a vertex made in Blender) fail the checksum
+        usable &= np.abs(cloth_binding_checksum(co, tri, w, off) - check.reshape((-1, 3))).max(axis=1) < 1e-4
+        usable &= (tri_int[:, 0] != tri_int[:, 1]) & (tri_int[:, 1] != tri_int[:, 2]) & (tri_int[:, 0] != tri_int[:, 2])
+
+        # Interpolated weights are no longer whole numbers: round, and keep the three
+        # barycentrics summing to what they did (254 to 256 in vanilla files, each one
+        # being rounded on its own). Imported values are whole and come back unchanged.
+        bary = np.clip(np.rint(w), 0, 255).astype(np.int64)
+        fix = np.rint(w.sum(axis=1)).astype(np.int64) - bary.sum(axis=1)
+        rows = np.nonzero(fix)[0]
+        if len(rows):
+            bary[rows, np.argmax(bary[rows], axis=1)] += fix[rows]
+        weights = np.zeros((num_verts, 4), dtype=np.uint32)
+        weights[:, :3] = np.clip(bary, 0, 255)
+        weights[:, 3] = np.clip(np.rint(off), 0, 255)
+        indices = np.zeros((num_verts, 4), dtype=np.uint32)
+        indices[:, 0] = 255
+        indices[:, 1:] = np.where(usable[:, None], tri_int, 0)
+        return usable, weights, indices, co.astype(np.float64)
+
+    def _saved_cloth_sim(self):
+        """The simulation mesh this item was imported with (positions, triangles), or None."""
+        verts = self.mesh_obj.get(SAVED_SIM_VERTS_PROP, None)
+        tris = self.mesh_obj.get(SAVED_SIM_TRIS_PROP, None)
+        if verts is None or tris is None or len(verts) < 9 or len(tris) < 3:
+            return None
+        verts = np.array(list(verts), dtype=np.float64).reshape((-1, 3))
+        tris = np.array(list(tris), dtype=np.int64).reshape((-1, 3))
+        keep = (tris[:, 0] != tris[:, 1]) & (tris[:, 1] != tris[:, 2]) & (tris[:, 0] != tris[:, 2])
+        return verts, tris[keep]
+
+    def _imported_cloth_count(self) -> Optional[int]:
+        """How many cloth-driven vertices this mesh was imported with, if known."""
+        orig_w = self.mesh_obj.get(f"sz_orig_blend_weights_{self.lod_level}", None)
+        orig_i = self.mesh_obj.get(f"sz_orig_blend_indices_{self.lod_level}", None)
+        if orig_w is None or orig_i is None or len(orig_w) != len(orig_i) or len(orig_i) % 4:
+            return None
+        weights = np.array(list(orig_w), dtype=np.int64).reshape((-1, 4))
+        indices = np.array(list(orig_i), dtype=np.int64).reshape((-1, 4))
+        total = weights.sum(axis=1)
+        orig_w2 = self.mesh_obj.get(f"sz_orig_blend_weights2_{self.lod_level}", None)
+        if orig_w2 is not None and len(orig_w2) == len(orig_w):
+            total = total + np.array(list(orig_w2), dtype=np.int64).reshape((-1, 4)).sum(axis=1)
+        return int(((indices[:, 0] == 255) & (total != 255)).sum())
+
+    def _write_cloth_bindings(self, data, mask, vert_w, vert_i):
+        """vert_i holds whole sim vertex numbers; their high bytes go in the second set."""
+        weights, indices, weights2, indices2 = (np.array(a, copy=True) for a in data)
+        low, high = split_sim_indices(vert_i)
+        if self.domain == VBBuilderDomain.FACE_CORNER:
+            loop_mask = mask[self._loop_to_vert_inds]
+            src = self._loop_to_vert_inds[loop_mask]
+            weights[loop_mask] = vert_w[src]
+            indices[loop_mask] = low[src]
+            weights2[loop_mask] = 0
+            indices2[loop_mask] = high[src]
+        else:
+            weights[mask] = vert_w[mask]
+            indices[mask] = low[mask]
+            weights2[mask] = 0
+            indices2[mask] = high[mask]
+        return weights, indices, weights2, indices2
+
+    def _rebind_cloth_vertices(self, data):
+        """Write the cloth bindings of the vertices the cloth simulation drives (see
+        ydr/rdr_cloth_binding.py for the format).
+
+        Every cloth-driven vertex carries the binding it was imported with. A vertex that has
+        not moved since keeps exactly that, whatever was done to the rest of the mesh, so an
+        item exports the cloth data it came with -- including items edited earlier with other
+        tools, whose vertices do not sit where their binding says. Vertices that were moved
+        or added are bound to the simulation mesh again (Cloth Binding "Auto"); "Always"
+        does that for every vertex, "Off" for none.
         """
         from ..sollumz_helper import find_sollumz_parent
         from ..sollumz_properties import SollumType
@@ -600,11 +735,130 @@ class VertexBufferBuilder:
         if not self._had_cloth_at_import():
             return data
 
+        num_verts = len(self.mesh.vertices)
+        stored = self._stored_cloth_bindings(num_verts)
+        mode = self._cloth_rebind_mode
         drawable_obj = find_sollumz_parent(self.mesh_obj, SollumType.DRAWABLE)
         sim_obj = find_cloth_sim_for_drawable(drawable_obj)
-        if sim_obj is None:
+        if stored is None:
+            # Imported before bindings were kept per vertex.
+            if mode == "OFF" or sim_obj is None:
+                return data
+            return self._rebind_cloth_vertices_legacy(data, drawable_obj, sim_obj)
+
+        usable, stored_w, stored_i, import_co = stored
+        positions = np.empty(num_verts * 3, dtype=np.float32)
+        self.mesh.attributes["position"].data.foreach_get("vector", positions)
+        positions = positions.reshape((num_verts, 3)).astype(np.float64)
+
+        attr = self.mesh.attributes.get(CLOTH_DRIVEN_ATTR)
+        if attr is not None and attr.domain == "POINT" and len(attr.data) == num_verts:
+            values = np.empty(num_verts, dtype=bool if attr.data_type == "BOOLEAN" else np.int32)
+            attr.data.foreach_get("value", values)
+            mask = values != 0
+        else:
+            mask = usable.copy()
+        if not mask.any():
             return data
 
+        name = f"Mesh '{self.mesh.name}' ({self.lod_level} LOD)"
+        sim_name = sim_verts = sim_tris = original_state = None
+        if mode != "OFF":
+            if sim_obj is not None:
+                sim_verts, sim_tris = cloth_sim_positions_and_tris(sim_obj)
+                original_state = original_cloth_state(sim_obj)
+                sim_name = f"'{sim_obj.name}'"
+            else:
+                saved = self._saved_cloth_sim()
+                if saved is not None:
+                    sim_verts, sim_tris = saved
+                    sim_name = "the cloth simulation mesh it was imported with (the one in the scene was removed)"
+        if sim_name is None:
+            # Nothing to bind to: the vertices that still have their imported binding keep it.
+            keep = mask & usable
+            lost = int((mask & ~usable).sum())
+            if lost:
+                why = ("RDR Cloth Binding is Off" if mode == "OFF"
+                       else "the item's cloth simulation mesh is not in the scene")
+                logger.warning(
+                    f"{name}: {lost} cloth-driven vertices were added or changed and have no cloth "
+                    f"data, and {why}, so they cannot be bound to the cloth. They will not follow "
+                    f"it in-game. Set RDR Cloth Binding to Auto and keep the cloth simulation mesh "
+                    f"in the scene."
+                )
+            if not keep.any():
+                return data
+            self._cloth_rebound = lost == 0
+            return self._write_cloth_bindings(data, keep, stored_w, stored_i)
+
+        if len(sim_tris):
+            # a kept binding must name a triangle the simulation mesh still has
+            n = int(max(sim_tris.max(), stored_i[:, 1:].max())) + 1
+            def key(t):
+                t = np.sort(np.asarray(t, dtype=np.int64), axis=1)
+                return (t[:, 0] * n + t[:, 1]) * n + t[:, 2]
+            usable = usable & np.isin(key(stored_i[:, 1:]), key(sim_tris))
+        else:
+            usable = np.zeros(num_verts, dtype=bool)
+
+        sim_edited = original_state is not None and (
+            original_state[0].shape != sim_verts.shape
+            or np.abs(original_state[0] - sim_verts).max() > EDIT_TOLERANCE)
+        moved = np.linalg.norm(positions - import_co, axis=1) > EDIT_TOLERANCE
+        if mode == "ALWAYS":
+            keep = np.zeros(num_verts, dtype=bool)
+            reason = "re-binding is set to Always"
+        elif sim_edited:
+            keep = np.zeros(num_verts, dtype=bool)
+            reason = "the cloth simulation mesh was edited"
+        else:
+            keep = mask & usable & ~moved
+            reason = "they were moved or added"
+        rebind = mask & ~keep
+
+        vert_w = stored_w.copy()
+        vert_i = stored_i.copy()
+        if rebind.any():
+            edges = np.empty(len(self.mesh.edges) * 2, dtype=np.int64)
+            self.mesh.edges.foreach_get("vertices", edges)
+            edges = edges.reshape((-1, 2))
+            cloth_points = positions[mask]
+            neighbors = mesh_point_neighbors(positions, edges, mask)
+            bind_w, bind_i, _ = compute_cloth_bindings(cloth_points, sim_verts, sim_tris, neighbors)
+            new_w = np.zeros((num_verts, 4), dtype=np.uint32)
+            new_i = np.zeros((num_verts, 4), dtype=np.uint32)
+            new_w[mask] = bind_w
+            new_i[mask] = bind_i
+            vert_w[rebind] = new_w[rebind]
+            vert_i[rebind] = new_i[rebind]
+
+            error = np.linalg.norm(
+                reconstruct_bound_positions(vert_w[rebind], vert_i[rebind], sim_verts) - positions[rebind], axis=1)
+            off = int((error > BINDING_ERROR_WARNING).sum())
+            logger.info(
+                f"{name}: re-bound {int(rebind.sum())} of {int(mask.sum())} cloth-driven vertices to "
+                f"{sim_name} because {reason}."
+            )
+            if off:
+                logger.warning(
+                    f"{name}: {off} cloth-driven vertices are outside what the cloth simulation mesh "
+                    f"can hold (up to {error.max() * 100:.1f} cm off): in-game they are "
+                    f"pulled onto the simulation mesh, which looks like the cloth caving in. Reshape the "
+                    f"cloth simulation mesh to match the item (it must cover these vertices, within 5 cm "
+                    f"of its surface), or unmark them in the '{CLOTH_DRIVEN_ATTR}' attribute."
+                )
+
+        # The yld lists where the cloth-driven vertices are: keep it in step when they changed.
+        if self.lod_level == "high" and drawable_obj is not None and (
+                rebind.any() or int(mask.sum()) != self._imported_cloth_count()):
+            record_morph_points(drawable_obj.name, positions[mask])
+
+        self._cloth_rebound = True
+        return self._write_cloth_bindings(data, mask, vert_w, vert_i)
+
+    def _rebind_cloth_vertices_legacy(self, data, drawable_obj, sim_obj):
+        """Scenes imported before every cloth-driven vertex carried its binding: re-bind all
+        of them once the cloth part or the sim looks edited ("Auto"), or always ("Always")."""
         num_verts = len(self.mesh.vertices)
         positions = np.empty(num_verts * 3, dtype=np.float32)
         self.mesh.attributes["position"].data.foreach_get("vector", positions)
@@ -630,12 +884,15 @@ class VertexBufferBuilder:
         neighbors = mesh_point_neighbors(positions, edges, mask)
         bind_w, bind_i, bind_dist = compute_cloth_bindings(cloth_points, sim_verts, sim_tris, neighbors)
 
-        far = int((bind_dist > 0.05).sum())
-        if far:
+        error = np.linalg.norm(reconstruct_bound_positions(bind_w, bind_i, sim_verts) - cloth_points, axis=1)
+        off = int((error > BINDING_ERROR_WARNING).sum())
+        if off:
             logger.warning(
-                f"Mesh '{self.mesh.name}': {far} cloth-driven vertices are more than 5 cm from the "
-                f"cloth simulation mesh '{sim_obj.name}' and cannot follow it accurately. Move the "
-                f"sim mesh closer or unmark them in the '{CLOTH_DRIVEN_ATTR}' attribute."
+                f"Mesh '{self.mesh.name}': {off} cloth-driven vertices are outside what the cloth "
+                f"simulation mesh '{sim_obj.name}' can hold (up to {error.max() * 100:.1f} cm off): "
+                f"in-game they are pulled onto the simulation mesh, which looks like the cloth caving "
+                f"in. Reshape the cloth simulation mesh to match the item, or unmark them in the "
+                f"'{CLOTH_DRIVEN_ATTR}' attribute."
             )
         logger.info(
             f"Mesh '{self.mesh.name}' ({self.lod_level} LOD): re-bound {int(mask.sum())} cloth-driven "
@@ -657,20 +914,7 @@ class VertexBufferBuilder:
         vert_i[mask] = bind_i
 
         self._cloth_rebound = True
-        weights, indices, weights2, indices2 = (np.array(a, copy=True) for a in data)
-        if self.domain == VBBuilderDomain.FACE_CORNER:
-            loop_mask = mask[self._loop_to_vert_inds]
-            src = self._loop_to_vert_inds[loop_mask]
-            weights[loop_mask] = vert_w[src]
-            indices[loop_mask] = vert_i[src]
-            weights2[loop_mask] = 0
-            indices2[loop_mask] = 0
-        else:
-            weights[mask] = vert_w[mask]
-            indices[mask] = vert_i[mask]
-            weights2[mask] = 0
-            indices2[mask] = 0
-        return weights, indices, weights2, indices2
+        return self._write_cloth_bindings(data, mask, vert_w, vert_i)
 
     def _weights_match_import(self, lod_key: str) -> bool:
         """Whether this mesh still carries the weights it was imported with.

@@ -14,7 +14,16 @@ where bary() are the barycentric coordinates of the vertex projected onto the
 triangle plane (clamped to the triangle: a negative coordinate becomes 0 and the
 rest are rescaled to sum to 1) and distance is the signed distance from the
 plane along the triangle normal cross(t1 - t0, t2 - t0). Values are stored as
-0-255. The second blend set is unused (zero) in vanilla files.
+0-255.
+
+Blend indices are bytes, and a simulation mesh can have more than 256 vertices (Arthur's
+open coats have 279). The second index set holds the high byte of each corner:
+
+    BlendIndices1 = 0, t0 >> 8, t1 >> 8, t2 >> 8        (BlendIndices holds t & 255)
+
+so it is zero for small cloths, and must be written for large ones: without it every
+vertex bound past sim vertex 255 follows the wrong part of the cloth. The second weight
+set is unused (zero).
 
 This is the same scheme GTA V uses (cloth_char_get_mesh_to_cloth_bindings), with
 the 255 marker moved to the first slot and the weights in reverse order.
@@ -262,6 +271,81 @@ def cloth_morph_positions(points: NDArray, decimals: int = 5) -> NDArray:
 # Mesh > Set Attribute to choose which vertices follow the cloth.
 CLOTH_DRIVEN_ATTR = "sz_cloth_driven"
 
+# The binding every cloth-driven vertex was imported with, kept on the vertex itself (point
+# attributes) so it follows the vertex through any edit of the mesh: vertices added,
+# removed or reordered elsewhere, joins, separates. Export writes it back as it was unless
+# the vertex was moved or is new (VertexBufferBuilder._rebind_cloth_vertices). Stored as
+# floats on purpose: what Blender interpolates for a new vertex is then only taken when it
+# still names one triangle of the simulation mesh.
+CLOTH_BIND_CO_ATTR = "sz_cloth_bind_co"      # FLOAT_VECTOR  where the vertex was at import
+CLOTH_BIND_TRI_ATTR = "sz_cloth_bind_tri"    # FLOAT_VECTOR  sim triangle corners t0, t1, t2
+CLOTH_BIND_W_ATTR = "sz_cloth_bind_w"        # FLOAT_VECTOR  first three blend weights, 0-255
+CLOTH_BIND_OFF_ATTR = "sz_cloth_bind_off"    # FLOAT         fourth blend weight, 0-255
+CLOTH_BIND_CHECK_ATTR = "sz_cloth_bind_chk"  # FLOAT_VECTOR  cloth_binding_checksum() of the above
+CLOTH_BIND_ATTRS = (CLOTH_BIND_CO_ATTR, CLOTH_BIND_TRI_ATTR, CLOTH_BIND_W_ATTR, CLOTH_BIND_OFF_ATTR,
+                    CLOTH_BIND_CHECK_ATTR)
+
+# The cloth simulation mesh the item was imported with (positions and triangles), kept on
+# the item's mesh object: moved or added vertices can still be bound after the simulation
+# mesh object was deleted from the scene.
+SAVED_SIM_VERTS_PROP = "sz_cloth_sim_verts"
+SAVED_SIM_TRIS_PROP = "sz_cloth_sim_tris"
+
+_CHECKSUM_SEEDS = (12.9898, 78.233, 37.719)
+
+
+def cloth_binding_checksum(co: NDArray, tri: NDArray, w: NDArray, off: NDArray) -> NDArray:
+    """Three numbers that only fit the binding they were made from.
+
+    A vertex Blender creates (subdividing, extruding, dyntopo...) gets every attribute
+    blended from its neighbours. Blended corner numbers can happen to name a real triangle
+    of the simulation mesh, which would bind the new vertex to a wrong part of the cloth;
+    the blended checksum never fits the blended values, so such a vertex is recognised as
+    new and bound properly."""
+    values = np.concatenate([np.asarray(co, dtype=np.float64).reshape((-1, 3)),
+                             np.asarray(tri, dtype=np.float64).reshape((-1, 3)),
+                             np.asarray(w, dtype=np.float64).reshape((-1, 3)),
+                             np.asarray(off, dtype=np.float64).reshape((-1, 1))], axis=1)
+    out = np.empty((len(values), 3), dtype=np.float32)
+    for k, seed in enumerate(_CHECKSUM_SEEDS):
+        out[:, k] = np.sin(values @ (seed * (0.731 + 0.377 * np.arange(values.shape[1]))))
+    return out
+
+
+def join_sim_indices(indices: NDArray, indices2=None) -> NDArray:
+    """Blend indices of cloth-driven vertices as whole sim vertex numbers (255, t0, t1, t2):
+    the low bytes from the first index set plus the high bytes from the second."""
+    full = np.array(indices, dtype=np.int64).reshape((-1, 4))
+    if indices2 is not None:
+        full[:, 1:4] += 256 * np.asarray(indices2, dtype=np.int64).reshape((-1, 4))[:, 1:4]
+    return full
+
+
+def split_sim_indices(full: NDArray):
+    """The two index sets (255, t & 255 ... / 0, t >> 8 ...) for whole sim vertex numbers."""
+    full = np.asarray(full, dtype=np.int64).reshape((-1, 4))
+    low = full.copy()
+    low[:, 1:4] &= 255
+    high = np.zeros_like(full)
+    high[:, 1:4] = full[:, 1:4] >> 8
+    return low.astype(np.uint32), high.astype(np.uint32)
+
+
+def reconstruct_bound_positions(weights: NDArray, indices: NDArray, sim_verts: NDArray) -> NDArray:
+    """Where the game puts cloth-driven vertices: the point their stored binding describes
+    (weights (n, 4) as 0-255, indices (n, 4) as 255, t0, t1, t2)."""
+    weights = np.asarray(weights, dtype=np.float64).reshape((-1, 4))
+    indices = np.asarray(indices, dtype=np.int64).reshape((-1, 4))
+    sim_verts = np.asarray(sim_verts, dtype=np.float64).reshape((-1, 3))
+    tri = np.clip(indices[:, 1:], 0, max(len(sim_verts) - 1, 0))
+    a, b, c = sim_verts[tri[:, 0]], sim_verts[tri[:, 1]], sim_verts[tri[:, 2]]
+    n = np.cross(b - a, c - a)
+    length = np.linalg.norm(n, axis=1, keepdims=True)
+    n = n / np.where(length > 1e-12, length, 1.0)
+    bary = weights[:, (2, 1, 0)] / 255.0
+    plane_d = (0.5 - weights[:, 3] / 255.0) / 10.0
+    return bary[:, 0, None] * a + bary[:, 1, None] * b + bary[:, 2, None] * c + n * plane_d[:, None]
+
 # Filled while the drawables are exported, read when the yld is written afterwards:
 # drawable object name -> list of (n, 3) arrays of cloth-driven high LOD positions, in
 # the coordinates written to the .ydd.
@@ -376,6 +460,11 @@ def write_morph_positions(controller_element, points: NDArray):
 
 # How far (metres) a position may be from where it was imported and still count as unedited.
 EDIT_TOLERANCE = 1e-4
+
+# A binding that puts a vertex further than this from where it really is cannot be
+# expressed by the simulation mesh (vanilla bindings stay within 2 mm): the vertex is
+# outside the area the sim covers, or more than 5 cm off its surface.
+BINDING_ERROR_WARNING = 0.005
 
 # The same for cloth-driven render vertices against the yld's list of them. Merged peds
 # store vertex positions slightly rounded, about 1e-4 off that list in vanilla files
@@ -555,8 +644,9 @@ def cloth_vertex_bone_weights(blend_indices: NDArray, blend_weights: NDArray,
                               sim_weights: NDArray, sim_indices: NDArray, num_bones: int):
     """Bone weights of cloth-driven vertices from their binding and the sim's skinning.
 
-    blend_indices / blend_weights are the vertices' stored blend data (255, t0, t1, t2 /
-    bary(t2), bary(t1), bary(t0), offset). Returns (weights (M, num_bones), valid (M,)):
+    blend_indices / blend_weights are the vertices' stored blend data (255, t0, t1, t2 as
+    whole sim vertex numbers, see join_sim_indices / bary(t2), bary(t1), bary(t0), offset).
+    Returns (weights (M, num_bones), valid (M,)):
     rows sum to 1; valid is False where a binding points outside the sim (left untouched).
     """
     num_sim = len(sim_weights)

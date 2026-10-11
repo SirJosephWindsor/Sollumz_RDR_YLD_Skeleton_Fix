@@ -154,6 +154,19 @@ class SOLLUMZ_OT_rdr_refresh_textures(Operator):
                 _relink(image, path)
                 refreshed_albedos.add(image)
 
+        # micro-detail on ped materials that do not have it yet (their _mb map may have
+        # just been found, or the scene predates the preview)
+        from . import rdr_ped_materials
+        from ..sollumz_preferences import get_import_settings
+        if getattr(get_import_settings(), "rdr_micro_detail", True):
+            for m in materials:
+                if not rdr_ped_materials.has_micro_detail(m):
+                    try:
+                        rdr_ped_materials.prepare_ped_images(m)
+                        rdr_ped_materials.setup_micro_detail(m)
+                    except Exception as e:
+                        logger.warning(f"Micro-detail preview on '{m.name}' failed: {e}")
+
         # tint previews: rebuild the ones whose albedo was missing, add the automatic ones
         previews = 0
         for m in materials:

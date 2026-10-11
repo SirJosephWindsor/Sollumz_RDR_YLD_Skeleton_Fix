@@ -71,6 +71,17 @@ class MeshBuilder:
 
         if self._has_tangents:
             self.set_mesh_tangents(mesh)
+        if game == SollumzGame.RDR and "Binormal" in self.vertex_arr.dtype.names:
+            # debris shaders use a native basis, not UV-derived tangents.
+            for name in ("Normal", "Tangent", "Binormal"):
+                if name not in self.vertex_arr.dtype.names:
+                    continue
+                values = self.vertex_arr[name]
+                attr = mesh.attributes.new("RDRNative" + name, "FLOAT_VECTOR", "POINT")
+                attr.data.foreach_set("vector", values[:, :3].flatten())
+                if values.shape[1] == 4:
+                    w = mesh.attributes.new("RDRNative" + name + "W", "FLOAT", "POINT")
+                    w.data.foreach_set("value", values[:, 3])
 
         mesh.validate()
 
@@ -170,6 +181,37 @@ class MeshBuilder:
             return
         attr = mesh.attributes.get(CLOTH_DRIVEN_ATTR) or mesh.attributes.new(CLOTH_DRIVEN_ATTR, "INT", "POINT")
         attr.data.foreach_set("value", driven.astype(np.int32))
+        from .rdr_cloth_binding import join_sim_indices
+        indices2 = self.vertex_arr["BlendIndices1"] if "BlendIndices1" in self.vertex_arr.dtype.names else None
+        self._store_cloth_bindings(mesh, driven, join_sim_indices(indices, indices2), weights)
+
+    def _store_cloth_bindings(self, mesh: bpy.types.Mesh, driven, indices, weights):
+        """Keep every cloth-driven vertex's binding, and where the vertex was, on the vertex
+        (see CLOTH_BIND_*_ATTR in ydr/rdr_cloth_binding.py). Export uses it to tell an
+        untouched vertex from one that was moved or added, whatever happened to the rest of
+        the mesh in between."""
+        from .rdr_cloth_binding import (
+            CLOTH_BIND_CO_ATTR, CLOTH_BIND_TRI_ATTR, CLOTH_BIND_W_ATTR, CLOTH_BIND_OFF_ATTR,
+            CLOTH_BIND_CHECK_ATTR, cloth_binding_checksum,
+        )
+
+        num_verts = len(mesh.vertices)
+        co = np.empty(num_verts * 3, dtype=np.float32)
+        mesh.attributes["position"].data.foreach_get("vector", co)
+        tri = np.full((num_verts, 3), -1.0, dtype=np.float32)
+        tri[driven] = indices[driven][:, 1:4]
+        w = np.zeros((num_verts, 3), dtype=np.float32)
+        w[driven] = weights[driven][:, 0:3]
+        off = np.zeros(num_verts, dtype=np.float32)
+        off[driven] = weights[driven][:, 3]
+        check = cloth_binding_checksum(co, tri, w, off)
+        for name, kind, key, values in ((CLOTH_BIND_CO_ATTR, "FLOAT_VECTOR", "vector", co),
+                                        (CLOTH_BIND_TRI_ATTR, "FLOAT_VECTOR", "vector", tri.ravel()),
+                                        (CLOTH_BIND_W_ATTR, "FLOAT_VECTOR", "vector", w.ravel()),
+                                        (CLOTH_BIND_OFF_ATTR, "FLOAT", "value", off),
+                                        (CLOTH_BIND_CHECK_ATTR, "FLOAT_VECTOR", "vector", check.ravel())):
+            attr = mesh.attributes.get(name) or mesh.attributes.new(name, kind, "POINT")
+            attr.data.foreach_set(key, values)
 
     def create_vertex_groups(self, obj: bpy.types.Object, bones: list[bpy.types.Bone], game: SollumzGame = SollumzGame.GTA, bone_mapping = None, lod_level: str = "high"):
         vertex_groups: dict[int, bpy.types.VertexGroup] = {}

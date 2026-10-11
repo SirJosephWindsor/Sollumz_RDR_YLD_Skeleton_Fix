@@ -11,7 +11,11 @@ from .tools.blenderhelper import get_bone_pose_matrix
 
 from .sollumz_preferences import get_export_settings
 from .tools.blenderhelper import get_children_recursive, get_object_with_children
-from .sollumz_properties import BOUND_TYPES, SollumType, MaterialType, LODLevel
+from .sollumz_properties import BOUND_TYPES, SollumType, MaterialType, LODLevel, SOLLUMZ_UI_NAMES
+
+
+class SollumzExportError(Exception):
+    """An export problem the user can fix; reported without a traceback."""
 
 
 class SOLLUMZ_OT_base:
@@ -152,7 +156,14 @@ def get_sollumz_materials(obj: bpy.types.Object, out_material_to_models: dict[bp
 
             mats = lod_mesh.materials
 
-            for mat in mats:
+            for mat_index, mat in enumerate(mats):
+                if mat is None:
+                    # From upstream: an empty slot used to crash export with an unrelated error.
+                    raise SollumzExportError(
+                        f"'{child.name}' has an empty material slot (slot {mat_index + 1}) in its "
+                        f"{SOLLUMZ_UI_NAMES.get(lod_level, lod_level)} LOD mesh '{lod_mesh.name}'. Assign a "
+                        f"Sollumz shader material to it or remove the slot, then export again."
+                    )
                 if mat.sollum_type != MaterialType.SHADER:
                     continue
 

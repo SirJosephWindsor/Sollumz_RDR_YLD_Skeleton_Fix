@@ -261,6 +261,39 @@ def _outfit_source(texture: str, drawable_names: Iterable[str]) -> Optional[str]
     return None
 
 
+def fetch_ytd_textures(ytd_path: str, names: list[str]) -> int:
+    """Export the named textures of one game texture dictionary into the cache (for
+    textures outside the clothing index, e.g. the micro-detail atlas). Never raises."""
+    try:
+        if not available():
+            return 0
+        args = helper_args()
+        if args is None:
+            return 0
+        cache = cache_dir()
+        os.makedirs(cache, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
+            f.write(ytd_path + "\t" + ",".join(names))
+            list_file = f.name
+        try:
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            result = subprocess.run([HELPER_EXE, "fetch", cache, list_file] + args,
+                                    capture_output=True, text=True, timeout=_HELPER_TIMEOUT, creationflags=flags)
+        finally:
+            try:
+                os.remove(list_file)
+            except OSError:
+                pass
+        out = (result.stdout or "") + (result.stderr or "")
+        for line in out.splitlines():
+            if line.startswith(("ERROR", "FAIL")):
+                logger.warning(f"Texture fetch: {line}")
+        return sum(1 for line in out.splitlines() if line.startswith("OK "))
+    except Exception as e:
+        logger.warning(f"Could not fetch {', '.join(names)} from the game: {e}")
+        return 0
+
+
 def fetch_missing_textures(texture_names: Iterable[str], drawable_names: Iterable[str],
                            is_available: Callable[[str], bool]) -> int:
     """Extract the textures that cannot be found yet into the cache. Returns how many were

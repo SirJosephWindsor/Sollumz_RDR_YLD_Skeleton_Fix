@@ -871,6 +871,19 @@ def action_fcurves(action: bpy.types.Action) -> Iterator[bpy.types.FCurve]:
     return fcurves
 
 
+def action_remove_fcurves(action: bpy.types.Action, predicate) -> None:
+    """Remove the F-curves predicate(fcurve) is true for (Blender 5 keeps them in channelbags)."""
+    if bpy.app.version >= (5, 0, 0):
+        for layer in action.layers:
+            for strip in layer.strips:
+                for channelbag in strip.channelbags:
+                    for fcurve in [fc for fc in channelbag.fcurves if predicate(fc)]:
+                        channelbag.fcurves.remove(fcurve)
+    else:
+        for fcurve in [fc for fc in action.fcurves if predicate(fc)]:
+            action.fcurves.remove(fcurve)
+
+
 def action_groups(action: bpy.types.Action) -> Iterator[bpy.types.ActionGroup]:
     if bpy.app.version >= (5, 0, 0):
         groups = (
