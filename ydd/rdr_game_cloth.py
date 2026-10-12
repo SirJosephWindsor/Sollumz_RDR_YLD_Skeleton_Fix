@@ -130,7 +130,7 @@ def _fetch(archive_paths: Iterable[str]) -> None:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         result = subprocess.run([rdr_textures.HELPER_EXE, "files", os.path.join(temp, "out"), list_file] + args,
                                 capture_output=True, text=True,
-                                timeout=600, creationflags=flags)
+                                timeout=600, creationflags=flags, env=rdr_textures.helper_env())
         for line in (result.stdout or "").splitlines():
             if line.startswith("OK ") and "\t" in line:
                 path, written = line[3:].split("\t", 1)

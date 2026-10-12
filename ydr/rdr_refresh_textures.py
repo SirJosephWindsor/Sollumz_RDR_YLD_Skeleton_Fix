@@ -95,7 +95,8 @@ class SOLLUMZ_OT_rdr_refresh_textures(Operator):
     bl_label = "Refresh Textures"
     bl_description = ("Find the missing textures of every RDR2 material in this .blend: looks next to the "
                       ".blend, in the shared texture folders and the texture cache, and fetches the rest from "
-                      "the game through CodeX. Also sets up the tint preview for hair, beards and eyebrows")
+                      "the game through CodeX. Also sets up the tint preview for hair, beards and eyebrows, "
+                      "and updates hair made with older versions to soft strands")
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
@@ -166,6 +167,19 @@ class SOLLUMZ_OT_rdr_refresh_textures(Operator):
                         rdr_ped_materials.setup_micro_detail(m)
                     except Exception as e:
                         logger.warning(f"Micro-detail preview on '{m.name}' failed: {e}")
+
+        # preview values (normal map strength...) back in step with the shader parameters
+        from .shader_materials_RDR import sync_preview_values
+        sync_preview_values(materials)
+
+        # ped materials made with an older version: metal buttons, buckles, spurs
+        for m in materials:
+            rdr_ped_materials.setup_metal(m)
+
+        # hair made with an older version: soft strands instead of the hard alpha test
+        for m in materials:
+            if rdr_ped_materials.is_hair_shader(getattr(m.shader_properties, "filename", "")):
+                rdr_ped_materials.soften_hair_alpha(m)
 
         # tint previews: rebuild the ones whose albedo was missing, add the automatic ones
         previews = 0

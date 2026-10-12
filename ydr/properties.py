@@ -354,6 +354,11 @@ LIGHT_INTENSITY_SCALE_FACTOR = 500
 
 
 class LightProperties(bpy.types.PropertyGroup):
+    rdr_bone_tag: bpy.props.IntProperty(name="Bone Tag", min=-32768, max=65535)
+    rdr_flashiness: bpy.props.IntProperty(
+        name="Native Flashiness", min=-1, max=255, default=-1,
+        description="Native RDR flashiness value; -1 uses the Flashiness preset",
+    )
     flashiness: bpy.props.EnumProperty(
         name="Flashiness", items=LightFlashinessEnumItems, default=Flashiness.CONSTANT.name
     )
@@ -786,6 +791,13 @@ def refresh_ui_collections():
 @persistent
 def on_blend_file_loaded(_):
     refresh_ui_collections()
+    # Files saved by 2.7.2-sirjoseph.5/.6 reopen with the preview's copies of the shader
+    # parameters at 0 (normal maps flat): put the values back.
+    try:
+        from .shader_materials_RDR import sync_preview_values
+        sync_preview_values()
+    except Exception as e:
+        print(f"Sollumz RDR: could not restore the material preview values: {e}")
 
 
 def register():

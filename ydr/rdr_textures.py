@@ -228,6 +228,44 @@ def helper_args() -> Optional[list[str]]:
     return [f"codex={codex}", f"game={game}"]
 
 
+HELPER_DOTNET_MAJOR = 8     # what the helper is built for (CodeX 29 and earlier)
+
+
+def _codex_dotnet_major(codex: Optional[str]) -> Optional[int]:
+    """The .NET version the user's CodeX runs on (CodeX.runtimeconfig.json: "tfm": "net10.0")."""
+    import json
+    import re
+
+    if not codex:
+        return None
+    for name in ("CodeX.runtimeconfig.json", "CodeX.Explorer.runtimeconfig.json"):
+        try:
+            with open(os.path.join(codex, name), encoding="utf-8-sig") as f:
+                tfm = json.load(f).get("runtimeOptions", {}).get("tfm", "")
+            match = re.match(r"net(\d+)", tfm)
+            if match:
+                return int(match.group(1))
+        except Exception:
+            continue
+    return None
+
+
+def helper_env() -> dict:
+    """Environment to start the helper with.
+
+    The helper loads the user's own CodeX libraries, so it has to run on the .NET version
+    that CodeX was built for. It targets .NET 8; a newer CodeX (builds from October 2026
+    run on .NET 10) fails to load on it with "Could not load file or assembly
+    System.Runtime, Version=10.0.0.0". Letting .NET roll forward to the newest installed
+    version fixes that, and whoever runs that CodeX has that .NET installed. With an older
+    CodeX nothing changes."""
+    env = dict(os.environ)
+    major = _codex_dotnet_major(codex_folder())
+    if major is None or major > HELPER_DOTNET_MAJOR:
+        env["DOTNET_ROLL_FORWARD"] = "LatestMajor"
+    return env
+
+
 def _ytds_for(texture: str) -> list[str]:
     """The dictionaries to export for a texture: the standard one, plus the "+hi" high
     resolution one when it exists. Both, because 1 in 6 "+hi" dictionaries leaves out some
@@ -278,7 +316,8 @@ def fetch_ytd_textures(ytd_path: str, names: list[str]) -> int:
         try:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             result = subprocess.run([HELPER_EXE, "fetch", cache, list_file] + args,
-                                    capture_output=True, text=True, timeout=_HELPER_TIMEOUT, creationflags=flags)
+                                    capture_output=True, text=True, timeout=_HELPER_TIMEOUT, creationflags=flags,
+                                    env=helper_env())
         finally:
             try:
                 os.remove(list_file)
@@ -357,7 +396,8 @@ def _fetch(texture_names, drawable_names, is_available) -> int:
     try:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         result = subprocess.run([HELPER_EXE, "fetch", cache, list_file] + args,
-                                capture_output=True, text=True, timeout=_HELPER_TIMEOUT, creationflags=flags)
+                                capture_output=True, text=True, timeout=_HELPER_TIMEOUT, creationflags=flags,
+                                env=helper_env())
     finally:
         try:
             os.remove(list_file)

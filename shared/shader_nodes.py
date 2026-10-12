@@ -49,6 +49,14 @@ class SzShaderNodeParameter(bpy.types.ShaderNode):
 
     def set(self, i: int | str, value: float):
         self.outputs[i].default_value = value
+        # RDR materials preview a linked parameter through a plain Value node named after it
+        # (RDR_link_parameter_nodes in ydr/shader_materials_RDR.py): keep that in step.
+        tree = self.id_data
+        if tree is not None:
+            index = i if isinstance(i, int) else self.outputs.find(i)
+            mirror = tree.nodes.get(f"RDR Preview {self.name} {index}")
+            if mirror is not None and mirror.bl_idname == "ShaderNodeValue":
+                mirror.outputs[0].default_value = value
 
     def get_float(self) -> float:
         return self.get(0)

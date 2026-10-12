@@ -7,7 +7,7 @@ from ..cwxml.shader import (
     ShaderParameterType,
 )
 
-from .rdr_ped_materials import is_ped_shader, link_ped_ma, link_normal_rdr
+from .rdr_ped_materials import is_ped_shader, link_ped_ma, link_normal_rdr, soften_hair_alpha
 from .shader_materials_SHARED import ShaderBuilder, create_image_node, create_parameter_node, link_value_shader_parameters, try_get_node, link_diffuse, create_decal_nodes, get_uv_map_name
 from ..shared.shader_nodes import SzShaderNodeParameter
 
@@ -142,6 +142,8 @@ def RDR_create_basic_shader_nodes(b: ShaderBuilder):
                                 node_tree.links.remove(link)
         else:
             create_decal_nodes(b, texture, decalflag)
+            if filename in HAIR_SHADERS:
+                soften_hair_alpha(mat)
     else:
         if use_diff:
             if use_diff2:
@@ -575,17 +577,45 @@ def RDR_link_parameter_nodes(b):
                 continue
             value = nodes.new("ShaderNodeValue")
             value.name = value.label = f"RDR Preview {parameter.name} {index}"
+            # No driver: it would have to point at the material's embedded node tree, a
+            # reference Blender loses when the .blend is saved and reopened (every driven
+            # value then read 0, so normal maps went flat). SzShaderNodeParameter.set() keeps
+            # this node in step instead, and sync_preview_values() does it for a whole file.
             value.outputs[0].default_value = output.default_value
-            driver = value.outputs[0].driver_add("default_value").driver
-            driver.type = "AVERAGE"
-            variable = driver.variables.new()
-            variable.name = "parameter"
-            variable.type = "SINGLE_PROP"
-            variable.targets[0].id_type = "NODETREE"
-            variable.targets[0].id = b.node_tree
-            variable.targets[0].data_path = f"{parameter.path_from_id()}.outputs[{index}].default_value"
             for destination in destinations:
                 links.new(value.outputs[0], destination)
+
+
+PREVIEW_VALUE_PREFIX = "RDR Preview "
+
+
+def sync_preview_values(materials=None) -> int:
+    """Copy every shader parameter into the preview Value node that stands in for it, and
+    remove the drivers older versions used for that (they break on reopening a .blend).
+    Returns how many values were corrected."""
+    fixed = 0
+    for material in (bpy.data.materials if materials is None else materials):
+        node_tree = material.node_tree
+        if node_tree is None:
+            continue
+        animation_data = node_tree.animation_data
+        if animation_data is not None:
+            for curve in list(animation_data.drivers):
+                if curve.data_path.startswith('nodes["' + PREVIEW_VALUE_PREFIX):
+                    animation_data.drivers.remove(curve)
+        for node in node_tree.nodes:
+            if node.bl_idname != "ShaderNodeValue" or not node.name.startswith(PREVIEW_VALUE_PREFIX):
+                continue
+            name, _, index = node.name[len(PREVIEW_VALUE_PREFIX):].rpartition(" ")
+            parameter = node_tree.nodes.get(name)
+            if (not isinstance(parameter, SzShaderNodeParameter) or not index.isdigit()
+                    or int(index) >= len(parameter.outputs)):
+                continue
+            wanted = parameter.outputs[int(index)].default_value
+            if abs(node.outputs[0].default_value - wanted) > 1e-7:
+                node.outputs[0].default_value = wanted
+                fixed += 1
+    return fixed
 
 
 def RDR_link_terrain_uvs(b):

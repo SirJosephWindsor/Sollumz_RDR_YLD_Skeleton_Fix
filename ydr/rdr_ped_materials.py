@@ -6,8 +6,12 @@ skin, hair, eyes, teeth):
 _ma (speculartex), material map
     G  roughness           eyes 0.27, skin 0.6, cloth 0.78: glossy -> rough
     A  ambient occlusion   mostly white with dark creases; teeth (inside the mouth) dark
-    R  skin: cavity/pores   full range on skin; on clothing mostly black but high on
-                            plain fabric too (Dutch's coat 0.85), so NOT metallic: unused
+    R  skin: cavity/pores   full range on skin
+       clothing: metal      a clean mask: 1 on buttons, buckles, spurs, chains (3-14% of a
+                            texture), 0 on leather and ordinary cloth. Some fabrics carry a
+                            high value over the whole cloth (Dutch's coats 0.7, a velvet-like
+                            look, not metal) -- always where B marks fabric, while metal
+                            parts always have B = 0. So: metallic = R outside fabric.
     B  fabric mask          0 on leather (boots, belts, holsters, gloves), high on fabric
                             (shirts, trousers, coats) and ~0 on skin, so it is not
                             scattering. Unused: driving Blender's Sheen with it made
@@ -47,6 +51,7 @@ EYE_SHADERS = {"ped_standard_eye", "ped_standard_eye_cap", "ped_standard_eye_emi
 AO_STRENGTH_SKIN = 0.4
 AO_STRENGTH_OTHER = 0.8
 CAVITY_STRENGTH_SKIN = 0.35
+METAL_FABRIC_CUTOFF = 0.25       # _ma blue (fabric mask) at which red stops counting as metal
 SKIN_SSS = dict(weight=0.4, radius=(0.6, 0.5, 0.1), scale=0.03)
 DETAIL_DIFFUSE_NEUTRAL = 0.6
 DETAIL_NORMAL_SCALE_SKIN = 1.0
@@ -164,6 +169,8 @@ def link_ped_ma(b, spectex):
     links.new(spectex.outputs["Color"], sep.inputs["Color"])
     links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
     bsdf.inputs["Metallic"].default_value = 0.0
+    if not (skin or hair or eye):
+        _link_metal(node_tree, sep, bsdf)
 
     # ambient occlusion: 1 - strength * (1 - A)
     strength = AO_STRENGTH_SKIN if skin else AO_STRENGTH_OTHER
@@ -204,6 +211,68 @@ def link_ped_ma(b, spectex):
     else:
         mix.inputs[6].default_value = tuple(base.default_value)
     links.new(mix.outputs[2], base)
+
+
+def _link_metal(node_tree, sep, bsdf):
+    """Metallic = red of the _ma map, faded out where its blue marks fabric."""
+    links = node_tree.links
+    not_fabric = _node(node_tree, "ShaderNodeMath", "metal_not_fabric", "Not fabric")
+    not_fabric.operation = "MULTIPLY_ADD"                 # 1 - B / cutoff, clamped
+    not_fabric.use_clamp = True
+    links.new(sep.outputs["Blue"], not_fabric.inputs[0])
+    not_fabric.inputs[1].default_value = -1.0 / METAL_FABRIC_CUTOFF
+    not_fabric.inputs[2].default_value = 1.0
+    metal = _node(node_tree, "ShaderNodeMath", "metal", "Metal parts")
+    metal.operation = "MULTIPLY"
+    metal.use_clamp = True
+    links.new(sep.outputs["Red"], metal.inputs[0])
+    links.new(not_fabric.outputs[0], metal.inputs[1])
+    links.new(metal.outputs[0], bsdf.inputs["Metallic"])
+
+
+def setup_metal(material) -> bool:
+    """Add the metal wiring to a ped material made by an older version. Returns True if added."""
+    node_tree = material.node_tree
+    filename = getattr(getattr(material, "shader_properties", None), "filename", "")
+    if node_tree is None or not is_ped_shader(filename):
+        return False
+    if is_skin_shader(filename) or is_hair_shader(filename) or is_eye_shader(filename):
+        return False
+    sep = node_tree.nodes.get(PREFIX + "ma_split")
+    bsdf = next((n for n in node_tree.nodes if n.bl_idname == "ShaderNodeBsdfPrincipled"), None)
+    if sep is None or bsdf is None or node_tree.nodes.get(PREFIX + "metal") is not None:
+        return False
+    if bsdf.inputs["Metallic"].is_linked:
+        return False                                      # the user wired their own
+    _link_metal(node_tree, sep, bsdf)
+    return True
+
+
+def soften_hair_alpha(material) -> bool:
+    """Hair cards: feed the albedo's alpha straight into the transparency mix.
+
+    The generic cutout wiring tests alpha against 0.5, so a strand is either fully there or
+    fully gone: the thin ends disappear and hair turns into hard-edged chunks. The game
+    dithers hair by its alpha, and Blender's Dithered render method does the same once the
+    test is out of the way. Returns True if the material was changed."""
+    node_tree = material.node_tree
+    if node_tree is None:
+        return False
+    changed = False
+    for mix in [n for n in node_tree.nodes if n.bl_idname == "ShaderNodeMixShader"]:
+        factor = mix.inputs[0]
+        if not factor.is_linked:
+            continue
+        test = factor.links[0].from_node
+        if test.bl_idname != "ShaderNodeMath" or test.operation != "GREATER_THAN" or not test.inputs[0].is_linked:
+            continue
+        alpha = test.inputs[0].links[0].from_socket
+        if alpha.node.bl_idname != "ShaderNodeTexImage":
+            continue
+        node_tree.links.new(alpha, factor)
+        node_tree.nodes.remove(test)
+        changed = True
+    return changed
 
 
 def prepare_ped_images(material):
