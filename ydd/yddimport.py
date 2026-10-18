@@ -180,6 +180,8 @@ def RDR_create_ydd_obj_ext_skel(ydd_xml: DrawableDictionary, filepath: str, exte
         for index, extra_skeleton in enumerate(drawable_xml.extra_skeletons):
             all_armatures[f"extra_skeleton_{drawable_index}_{index}"] = extra_skeleton
 
+    _add_face_rig(all_armatures, ydd_xml, filepath)
+
     # Pre-serialize skeleton XML BEFORE create_merged_armature mutates parent indices.
     # Every skeleton the file actually carries is stashed, so nothing is lost on export.
     #
@@ -266,7 +268,44 @@ def RDR_create_ydd_obj_ext_skel(ydd_xml: DrawableDictionary, filepath: str, exte
     return external_armature
 
 
-def create_merged_armature(name, skeleton_arr):
+def _add_face_rig(all_armatures: dict, drawables, filepath: str):
+    """Add a ped's face rig when the drawables are weighted to face bones that nothing in
+    the file or the external skeleton provides.
+
+    Beards and moustaches have no skeleton of their own: they are weighted to the FACIAL_
+    bones the head drawable carries. Imported without the head, those bones were missing
+    and their vertex groups came out as BONE.#<tag>. Only the armature gets the rig; the
+    drawables' own skeletons, and so the exported file, are unchanged."""
+    from . import rdr_skeleton_library as library
+
+    try:
+        required = library.drawable_required_tags(drawables)
+        have = {int(b.tag) for skeleton in all_armatures.values() for b in skeleton.bones}
+        missing = required - have
+        names = [get_filename(filepath)] + [str(getattr(d, "hash", "") or getattr(d, "name", "") or "") for d in drawables]
+        found = library.face_rig_skeletons(names, missing)
+    except Exception as e:
+        logger.warning(f"RDR2: could not load the built-in face rig: {e}")
+        return
+    if found is None:
+        return
+    head, skeletons = found
+    for index, skeleton in enumerate(skeletons):
+        if int(skeleton.parent_bone_tag) not in have:
+            logger.warning(f"RDR2: the skeleton has no bone with tag {skeleton.parent_bone_tag} to "
+                           f"attach the face rig to; face bones stay unnamed.")
+            return
+        have.update(int(b.tag) for b in skeleton.bones)
+    for index, skeleton in enumerate(skeletons):
+        all_armatures[f"extra_skeleton_face_rig_{index}"] = skeleton
+    still_missing = len(missing - have)
+    logger.info(
+        f"RDR2: the item is weighted to face bones its file does not carry (the head drawable "
+        f"has them); added the face rig of {head}."
+        + (f" {still_missing} bones are still missing." if still_missing else ""))
+
+
+def create_merged_armature(name, skeleton_arr, armature_obj=None):
     # One armature bone per bone tag, resolved by the name Blender actually gave it.
     #
     # The same skeleton routinely ships on several drawables of a merge -- a head's
@@ -281,7 +320,13 @@ def create_merged_armature(name, skeleton_arr):
     #
     # Nothing here depends on bone indices, so bones a file lists before their parent,
     # and skeletons whose tags repeat earlier ones, cannot shift anything.
+    #
+    # With armature_obj, the skeletons are added to that existing armature instead (the
+    # bones it already has are shared the same way).
     tag_to_bone_name: dict[int, str] = {}
+    if armature_obj is not None:
+        for bone in armature_obj.data.bones:
+            tag_to_bone_name.setdefault(bone.bone_properties.tag, bone.name)
 
     def _bone_name_for_tag(tag, armature_obj):
         bone_name = tag_to_bone_name.get(tag)
@@ -370,16 +415,21 @@ def create_merged_armature(name, skeleton_arr):
 
         return created
 
-    armature = bpy.data.armatures.new(f"{name}.skel")
-    armature_obj = create_blender_object(
-        SollumType.DRAWABLE_DICTIONARY, name, armature, SollumzGame.RDR)
+    if armature_obj is None:
+        armature = bpy.data.armatures.new(f"{name}.skel")
+        armature_obj = create_blender_object(
+            SollumType.DRAWABLE_DICTIONARY, name, armature, SollumzGame.RDR)
 
-    ydd_bones_collection = armature_obj.data.collections.new('ydd_bones')
-    yft_bones_collection = armature_obj.data.collections.new('yft_bones')
-    extra_skel_bones_collection = armature_obj.data.collections.new('extra_skel_bones')
-    scale_bones_collection = armature_obj.data.collections.new('SCALE_bones')
-    ph_bones_collection = armature_obj.data.collections.new('PH_bones')
-    mh_bones_collection = armature_obj.data.collections.new('MH_bones')
+    def _collection(collection_name):
+        collections = armature_obj.data.collections
+        return collections.get(collection_name) or collections.new(collection_name)
+
+    ydd_bones_collection = _collection('ydd_bones')
+    yft_bones_collection = _collection('yft_bones')
+    extra_skel_bones_collection = _collection('extra_skel_bones')
+    scale_bones_collection = _collection('SCALE_bones')
+    ph_bones_collection = _collection('PH_bones')
+    mh_bones_collection = _collection('MH_bones')
 
     bpy.context.view_layer.objects.active = armature_obj
 

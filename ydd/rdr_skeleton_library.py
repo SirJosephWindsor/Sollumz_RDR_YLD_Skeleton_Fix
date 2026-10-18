@@ -18,6 +18,13 @@ only used when the folder has none. Choosing one:
 
 Every candidate is checked against the bone tags the drawables are weighted to: the first
 one that has all of them is used, so a wrong guess cannot silently leave bones missing.
+
+Face bones are not in any meta_base skeleton: a ped's head drawable carries them (a 10-bone
+neck skeleton and a 178-bone FACIAL_ extra skeleton), and beards, moustaches and the like
+are weighted to them without carrying them. When such an item is imported without its head,
+the face rig is added from rdr_data/face_rigs.json.xz (built by Sollumz Test Files/_harness/
+_build_face_rigs.py): the ped's own if it is there, otherwise a male or female one. Every
+head has the same bones and tags; only their positions differ, by a couple of centimetres.
 """
 
 import io
@@ -34,6 +41,7 @@ from .. import logger
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rdr_data")
 SKELETON_ARCHIVE = os.path.join(DATA_DIR, "meta_base_skeletons.tar.xz")
 INDEX_FILE = os.path.join(DATA_DIR, "rdr_index.json.xz")
+FACE_RIG_FILE = os.path.join(DATA_DIR, "face_rigs.json.xz")
 
 # <model>_<gender><kind><n>_<item>: cs_dutch_ms1_hat_000, a_m_m_..._mr1_..., cs_mary_fs1_...
 _MODEL_PREFIX = re.compile(r"^(.*?)_(?:m|f)(?:r|s)\d+_")
@@ -183,6 +191,54 @@ def choose_builtin_skeleton(file_stem: str, drawable_names: list[str], required_
     best = max(candidates, key=lambda c: len(required_tags & tags_of[c[0]]))
     missing = len(required_tags - tags_of[best[0]])
     return best[0], f"{best[1]}; closest match, still missing {missing} of the item's bones"
+
+
+@lru_cache(maxsize=1)
+def _face_rigs() -> dict:
+    if not os.path.isfile(FACE_RIG_FILE):
+        return {}
+    with lzma.open(FACE_RIG_FILE, "rt", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _face_rig_model(names: list[str]) -> Optional[str]:
+    data = _face_rigs()
+    rigs = data.get("rigs", {})
+    if not rigs:
+        return None
+    names = [n.lower() for n in names if n]
+    for n in names:
+        model = _model_from_name(n)
+        if model in rigs:
+            return model
+    female = any(_FEMALE_MARK.search(n) for n in names) and not any(_MALE_MARK.search(n) for n in names)
+    model = data.get("default_female" if female else "default_male")
+    return model if model in rigs else next(iter(rigs))
+
+
+def face_rig_skeletons(names: list[str], missing_tags: set[int]):
+    """(head name, [neck skeleton, face extra skeleton]) to add to the armature when the
+    item is weighted to face bones nothing else provides, or None.
+
+    The skeletons are parsed the same way as the ones in a .ydd.xml, so they go through the
+    usual merged-armature code, attached to their parent bones by tag."""
+    if not missing_tags:
+        return None
+    model = _face_rig_model(names)
+    if model is None:
+        return None
+    from xml.etree import ElementTree as ET
+    from ..cwxml.drawable import Skeleton, ExtraSkeletons
+    from ..sollumz_properties import SollumzGame, set_import_export_current_game
+
+    rig = _face_rigs()["rigs"][model]
+    set_import_export_current_game(SollumzGame.RDR)   # also used outside an import (Fix Face Bones)
+    skeletons = [Skeleton.from_xml(ET.fromstring(rig["skeleton"])),
+                 ExtraSkeletons.from_xml(ET.fromstring(rig["extra"]))]
+    tags = {int(b.tag) for s in skeletons for b in s.bones}
+    if not (tags & missing_tags):
+        return None
+    return rig["head"], skeletons
 
 
 def find_folder_skeleton(directory: str, file_stem: str, drawable_names: list[str], required_tags: set[int]):
