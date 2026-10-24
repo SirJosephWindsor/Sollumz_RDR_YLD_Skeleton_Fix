@@ -23,6 +23,60 @@ from ..lods import LODLevels
 from .lights import create_light_objs
 from .properties import DrawableModelProperties
 from .render_bucket import RenderBucket
+
+# RDR2 clothing shaders imported as ped_standard / opaque (setting: rdr_cutout_as_opaque).
+# Hair, fur and eye caps keep their cutout shaders: they need the see-through parts.
+CUTOUT_CLOTHING_SHADERS = {"ped_standard_cutout"}
+
+# The constant buffer of the game's ped_standard, as every one of its 294 shaders in 72 game
+# files has it: ped_standard_cutout's minus haswrinkleswitch/hasclothswitch, so everything
+# from umpedwindexponent0 on sits 8 bytes later. (The add-on's own ped_standard definition
+# lacks the two switches, so its layout is the cutout's -- not used here.)
+PED_STANDARD_CBUFFERS = (
+    ("detailsettings", 0, 16), ("detailindexoverride", 16, 4), ("fresnel", 20, 4),
+    ("specularcolor", 24, 4), ("tintoverride", 32, 16), ("pbrglassiness", 48, 4),
+    ("pbrcavityrange", 52, 4), ("pbrtweak_metallic", 56, 4), ("pbrtweak_sheen", 60, 4),
+    ("pbrtweak_roughness", 64, 4), ("pbrtweak_ao", 68, 4), ("pbrtweak_translucency", 72, 4),
+    ("pbrtweak_fresnel", 76, 4), ("pbrtweak_detail", 80, 4), ("pbrtweak_detailindex_", 84, 4),
+    ("bumpiness", 88, 4), ("porosity", 92, 4), ("usetessellation", 96, 4),
+    ("marktaaghostingbit", 100, 4), ("translucencyastintmask", 104, 4), ("wrinkleaoscale", 108, 4),
+    ("wrinklebumpscale", 112, 4), ("_alphatocoveragescale", 116, 4), ("roughnessbasedonalbedo", 120, 4),
+    ("maxwetness", 124, 4), ("haswrinkleswitch", 128, 4), ("hasclothswitch", 132, 4),
+    ("umpedwindexponent0", 136, 4), ("umpedwindscale0", 140, 4), ("umpedwindnoiseratio0", 144, 4),
+    ("umpedwindnoisescaleminmax0", 148, 8), ("dirtuvscale", 160, 8), ("snowmelt", 168, 4),
+    ("wrinklebasefadeoutend", 172, 4), ("wrinklebasefadeoutamount", 176, 4), ("wrinklefadeinstart", 180, 4),
+    ("wrinklemultiplier", 184, 4),
+)
+
+
+def cutout_clothing_as_ped_standard(shader: Shader) -> Shader:
+    """The same shader as the game's own ped_standard, opaque: ped_standard_cutout clothing worn
+    by another ped looks wrong in-game, even the game's own unmodified file (Fussar's coat),
+    and right as ped_standard. Textures and samplers carry over by name, every value too; the
+    two switches only ped_standard has are 0, as in all of the game's ped_standard shaders.
+    Only the few see-through pixels of the texture become solid."""
+    from ..cwxml.drawable import CBufferShaderParameter
+
+    # Rewritten in place: the parsed shader is only read to make this material (the XML
+    # classes do not survive copy.deepcopy).
+    new = shader
+    params = list(new.parameters.items)
+    by_name = {p.name: p for p in params if p.type == "CBuffer"}
+    cbuffers = []
+    for name, offset, length in PED_STANDARD_CBUFFERS:
+        param = by_name.get(name)
+        if param is None:
+            param = CBufferShaderParameter()
+            param.name = name
+            param.buffer = 0.0
+            param.x = 0.0
+        param.offset = float(offset)
+        param.length = float(length)
+        cbuffers.append(param)
+    new.parameters.items = [p for p in params if p.type != "CBuffer"] + cbuffers
+    new.name = "ped_standard"
+    new.draw_bucket = RenderBucket.OPAQUE.value
+    return new
 from .. import logger
 from ..tools import jenkhash
 from .shader_materials_RDR import EYE_SHADERS
@@ -359,6 +413,8 @@ def _shader_item_to_material(shader: Shader, shader_group: ShaderGroup, filepath
         material = create_shader(filename, current_game())
         material.shader_properties.renderbucket = RenderBucket(shader.render_bucket).name
     elif current_game() == SollumzGame.RDR:
+        if shader.name in CUTOUT_CLOTHING_SHADERS and getattr(get_import_settings(), "rdr_cutout_as_opaque", True):
+            shader = cutout_clothing_as_ped_standard(shader)
         filename = ShaderManager.find_shader_preset_name(shader.name, shader.draw_bucket, current_game())
         material = create_shader(filename, current_game())
         material.shader_properties.renderbucket = RenderBucket(shader.draw_bucket).name

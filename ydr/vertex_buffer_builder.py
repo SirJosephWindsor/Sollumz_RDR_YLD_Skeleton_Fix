@@ -245,6 +245,13 @@ def get_rdr_effective_bone_mapping(mesh, mesh_obj, bone_by_vgroup, bones, lod_le
     valid_tags = {b.bone_properties.tag for b in bones} if bones else set()
     if not valid_tags:
         return mapping
+    # A BONE.#<tag> vertex group names its tag outright (a bone the armature does not have,
+    # or has under another tag: Arthur's coats use 881 for MH_L_RearLegCenter, other
+    # skeletons 65100), so it is always usable. Without this, such a group brought in by
+    # Transfer Weights or a join was left out of the mapping, and its vertices were written
+    # with their vertex group number as the bone slot: skinned to an unrelated bone in-game.
+    valid_tags |= {int(g.name[6:]) for g in mesh_obj.vertex_groups
+                   if g.name.startswith("BONE.#") and g.name[6:].isdecimal()}
 
     # Cloth-driven vertices export their stored cloth binding, not bone slots, so the bones
     # their vertex groups name (given at import from the yld's sim skinning, for posing in
@@ -549,10 +556,11 @@ class VertexBufferBuilder:
     def _get_normals(self):
         def _process_normals(normals):
             if current_game() == SollumzGame.RDR:
+                # The fourth component is always 0 in RDR2's own files (203234 sampled vertices
+                # of 72 game .ydd files, every ped shader). It used to be -1 wherever the normal
+                # pointed down, a value the game never contains.
                 processed_normal = np.zeros((normals.shape[0], 4), dtype=np.float32)
                 processed_normal[:, :3] = normals
-                condition = processed_normal[:, 2] < 0
-                processed_normal[:, 3] = np.where(condition, -1, 0)
                 return processed_normal
             else:
                 return normals
@@ -1320,7 +1328,11 @@ class VertexBufferBuilder:
 
         if current_game() == SollumzGame.GTA:
             return np.concatenate((tangents, bitangent_signs), axis=1)
-        return np.concatenate((tangents, bitangent_signs * -1), axis=1)
+        # RDR2 stores the bitangent sign as -1 or 0, never +1: Blender's +1 is the game's -1
+        # and Blender's -1 the game's 0 (measured against the tangents of imported game meshes;
+        # the game's files hold only -1 and 0). Writing +1 put a value the game never contains
+        # into roughly a quarter of the vertices.
+        return np.concatenate((tangents, np.where(bitangent_signs > 0, -1.0, 0.0).astype(np.float32)), axis=1)
 
     def _get_tangents(self):
         return self._to_export_domain(self._compute_tangents_face_corner())

@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "sollumz_rdr_dev"
-version = "2.7.2-sirjoseph.7"
+version = "2.7.2-sirjoseph.8"
 name = "Sollumz RDR (Sir Joseph's Fork)"
 tagline = "Experimental fork with Red Dead Redemption 2 support"
 maintainer = "Sir Joseph (fork); ultrahacx, alexguirre (Sollumz RDR)"

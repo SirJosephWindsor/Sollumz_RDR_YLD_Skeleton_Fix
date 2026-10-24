@@ -177,6 +177,7 @@ class SOLLUMZ_PT_import_ydd(bpy.types.Panel, SollumzImportSettingsPanel):
         row.enabled = settings.import_ext_skeleton
         row.prop(settings, "rdr_builtin_skeletons")
         layout.prop(settings, "rdr_game_cloth")
+        layout.prop(settings, "rdr_cutout_as_opaque")
         layout.prop(settings, "rdr_auto_textures")
         col = layout.column()
         col.enabled = settings.rdr_auto_textures

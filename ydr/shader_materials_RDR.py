@@ -200,7 +200,27 @@ def RDR_create_basic_shader_nodes(b: ShaderBuilder):
     if bpy.app.version < (4, 2, 0):
         mat.blend_method = blend_mode
     else:
-        mat.surface_render_method = "BLENDED" if blend_mode in ("BLEND", "CLIP") else "DITHERED"
+        mat.surface_render_method = render_method_for(blend_mode)
+
+
+def render_method_for(blend_mode: str) -> str:
+    """Blender 4.2+ render method. Only real alpha blending is Blended: Blended surfaces do not
+    write depth, so on a ped the layers under them (the shirt under a coat) were drawn on top
+    in patches. A cutout (alpha test, render bucket 3: ped_standard_cutout...) is a hard
+    in-or-out per pixel, which Dithered draws correctly with depth, like the game."""
+    return "BLENDED" if blend_mode == "BLEND" else "DITHERED"
+
+
+def fix_cutout_render_method(material) -> bool:
+    """Cutout materials made by an older version were Blended. Returns True if changed."""
+    if bpy.app.version < (4, 2, 0) or material.surface_render_method != "BLENDED":
+        return False
+    filename = getattr(getattr(material, "shader_properties", None), "filename", "")
+    shader = ShaderManager.find_shader(filename, SollumzGame.RDR) if filename else None
+    if shader is None or not shader.is_cutout:
+        return False
+    material.surface_render_method = "DITHERED"
+    return True
 
 
 def link_specular(b: ShaderBuilder, spctex):

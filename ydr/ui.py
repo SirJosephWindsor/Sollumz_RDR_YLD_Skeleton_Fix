@@ -701,6 +701,8 @@ class SOLLUMZ_PT_BONE_TOOLS_PANEL(bpy.types.Panel):
                         icon="CONSTRAINT_BONE")
         layout.operator("sollumz.add_armature_modifier",
                         icon="MOD_ARMATURE")
+        layout.operator("sollumz.rdr_transfer_weights",
+                        icon="MOD_VERTEX_WEIGHT")
         layout.separator()
 
         layout.label(text="Apply Bone Properties", icon="MODIFIER_ON")

@@ -219,6 +219,18 @@ class SollumzImportSettings(PropertyGroup):
         default=True,
         update=_save_preferences_on_update
     )
+    rdr_cutout_as_opaque: BoolProperty(
+        name="Cutout Clothing as Opaque",
+        description=(
+            "Import RDR2 clothing that uses ped_standard_cutout (Fussar's coat, for example) as "
+            "PED STANDARD with the Opaque render bucket. Worn by another ped, the cutout version "
+            "looks wrong in-game, even the game's own unmodified file. Only the few see-through "
+            "pixels of the texture become solid. Turn off to keep the game's original shader. Hair, "
+            "fur and eye caps are not affected"
+        ),
+        default=True,
+        update=_save_preferences_on_update
+    )
     rdr_micro_detail: BoolProperty(
         name="Preview RDR Micro-Detail",
         description=(
@@ -795,6 +807,7 @@ class SollumzAddonPreferences(AddonPreferences):
         box.prop(settings, "import_ext_skeleton")  # Drawable Dictionary
         box.prop(settings, "rdr_builtin_skeletons")
         box.prop(settings, "rdr_game_cloth")
+        box.prop(settings, "rdr_cutout_as_opaque")
 
         _section_header(box, "RDR2 Textures")
         box.prop(settings, "rdr_auto_textures")

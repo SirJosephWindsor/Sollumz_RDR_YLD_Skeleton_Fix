@@ -1177,10 +1177,26 @@ def set_drawable_xml_flags(drawable_xml: Drawable):
         drawable_xml.flags_low = len(drawable_xml.drawable_models_low)
         drawable_xml.flags_vlow = len(drawable_xml.drawable_models_vlow)
     elif current_game() == SollumzGame.RDR:
-        drawable_xml.flags_high = len(drawable_xml.drawable_models_high.models)
-        drawable_xml.flags_med = len(drawable_xml.drawable_models_med.models)
-        drawable_xml.flags_low = len(drawable_xml.drawable_models_low.models)
-        drawable_xml.flags_vlow = len(drawable_xml.drawable_models_vlow.models)
+        # RDR2's Flags* are not a model count (that is GTA's): they are the render buckets the
+        # LOD draws in, one bit per bucket of the shaders its geometries use -- 1 opaque,
+        # 2 alpha, 4 decal, 8 cutout (all 1076 LOD flags of 72 game .ydd files match this).
+        # Writing the model count (1) told the game a ped_standard_cutout coat only had
+        # opaque geometry, and it did not draw right in-game.
+        shaders = drawable_xml.shader_group.shaders if drawable_xml.shader_group else []
+
+        def bucket_mask(lod) -> int:
+            mask = 0
+            for model in lod.models:
+                for geometry in model.geometries:
+                    index = geometry.shader_index
+                    if 0 <= index < len(shaders):
+                        mask |= 1 << int(getattr(shaders[index], "draw_bucket", 0))
+            return mask
+
+        drawable_xml.flags_high = bucket_mask(drawable_xml.drawable_models_high)
+        drawable_xml.flags_med = bucket_mask(drawable_xml.drawable_models_med)
+        drawable_xml.flags_low = bucket_mask(drawable_xml.drawable_models_low)
+        drawable_xml.flags_vlow = bucket_mask(drawable_xml.drawable_models_vlow)
 
 
 def set_drawable_xml_extents(drawable_xml: Drawable):

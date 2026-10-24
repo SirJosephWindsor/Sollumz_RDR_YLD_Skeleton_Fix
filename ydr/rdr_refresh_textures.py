@@ -96,7 +96,8 @@ class SOLLUMZ_OT_rdr_refresh_textures(Operator):
     bl_description = ("Find the missing textures of every RDR2 material in this .blend: looks next to the "
                       ".blend, in the shared texture folders and the texture cache, and fetches the rest from "
                       "the game through CodeX. Also sets up the tint preview for hair, beards and eyebrows, "
-                      "and updates hair made with older versions to soft strands")
+                      "and updates hair made with older versions to soft strands and cutout materials (Blended "
+                      "before) to Dithered")
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
@@ -180,6 +181,12 @@ class SOLLUMZ_OT_rdr_refresh_textures(Operator):
         for m in materials:
             if rdr_ped_materials.is_hair_shader(getattr(m.shader_properties, "filename", "")):
                 rdr_ped_materials.soften_hair_alpha(m)
+
+        # cutout materials (ped_standard_cutout...) made with an older version were Blended,
+        # which drew the layers under them on top in patches
+        from .shader_materials_RDR import fix_cutout_render_method
+        for m in materials:
+            fix_cutout_render_method(m)
 
         # tint previews: rebuild the ones whose albedo was missing, add the automatic ones
         previews = 0
