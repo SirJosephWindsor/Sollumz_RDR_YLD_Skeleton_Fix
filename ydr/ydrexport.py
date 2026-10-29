@@ -646,7 +646,10 @@ def append_model_xml(drawable_xml: Drawable, model_xml: DrawableModel, lod_level
             drawable_xml.drawable_models_low.models.append(model_xml)
 
     elif lod_level == LODLevel.VERYLOW:
-        drawable_xml.drawable_models_vlow.append(model_xml)
+        if current_game() == SollumzGame.GTA:
+            drawable_xml.drawable_models_vlow.append(model_xml)
+        elif current_game() == SollumzGame.RDR:
+            drawable_xml.drawable_models_vlow.models.append(model_xml)
 
 
 def join_skinned_models_for_each_lod(drawable_xml: Drawable):

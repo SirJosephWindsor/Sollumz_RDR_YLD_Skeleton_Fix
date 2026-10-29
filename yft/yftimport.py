@@ -52,8 +52,15 @@ def import_yft(filepath: str):
     if import_settings.import_as_asset:
         return create_fragment_as_asset(yft_xml, hi_xml, name, non_hi_filepath)
 
-    return create_fragment_obj(yft_xml, non_hi_filepath, name,
-                               split_by_group=import_settings.split_by_group, hi_xml=hi_xml)
+    frag_obj = create_fragment_obj(yft_xml, non_hi_filepath, name,
+                                   split_by_group=import_settings.split_by_group, hi_xml=hi_xml)
+
+    if frag_obj is not None and isinstance(yft_xml, RDRFragment):
+        # The RDR2 exporter patches the original fragment, so remember it
+        from .yftexport_rdr import stash_template
+        stash_template(frag_obj, non_hi_filepath)
+
+    return frag_obj
 
 
 def is_hi_yft_filepath(yft_filepath: str):
@@ -299,7 +306,7 @@ def create_phys_child_meshes(frag_xml: Fragment, frag_obj: bpy.types.Object, dra
     bone_name_by_tag: dict[str, Bone] = {
         bone.tag: bone.name for bone in bones}
 
-    for child_xml in children_xml:
+    for child_index, child_xml in enumerate(children_xml):
         if child_xml.drawable.is_empty:
             continue
 
@@ -310,8 +317,12 @@ def create_phys_child_meshes(frag_xml: Fragment, frag_obj: bpy.types.Object, dra
 
         bone_name = bone_name_by_tag[child_xml.bone_tag]
 
-        create_phys_child_models(
+        child_objs = create_phys_child_models(
             child_xml.drawable, frag_obj, materials, bone_name, drawable_obj)
+
+        # Remember which physics child this mesh came from, the RDR2 exporter needs it
+        for child_obj in child_objs:
+            child_obj["rdr2_frag_child_index"] = child_index
 
 
 def create_phys_child_models(drawable_xml: Drawable, frag_obj: bpy.types.Object, materials: list[bpy.types.Material], bone_name: str, drawable_obj: bpy.types.Object):

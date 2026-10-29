@@ -39,8 +39,9 @@ from .properties import (
 def export_yft(frag_obj: Object, filepath: Optional[str]) -> bool:
     """If filepath is None, a dry run is done and no files are written."""
     if frag_obj.sollum_game_type == SollumzGame.RDR:
-        logger.error("RDR2 fragment export is not supported yet")
-        return False
+        # RDR2 fragments are exported by patching the originally imported fragment, see yftexport_rdr.py
+        from .yftexport_rdr import export_rdr_yft
+        return export_rdr_yft(frag_obj, filepath)
 
     export_settings = get_export_settings()
 

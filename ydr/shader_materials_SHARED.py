@@ -177,6 +177,43 @@ def get_tint_sampler_node(mat: bpy.types.Material) -> Optional[bpy.types.ShaderN
     return None
 
 
+# Blender 5.2 replaced the Geometry Nodes modifier's custom properties (mod["Socket_2"], ...) with RNA
+# properties (mod.properties.inputs.Socket_2.value, ...). These helpers support both APIs.
+_GN_RNA_PROPERTIES = bpy.app.version >= (5, 2, 0)
+
+
+def _gn_socket_props(collection, identifier: str):
+    """Looks up an input/output entry of ``mod.properties`` by socket identifier (5.2+)."""
+    try:
+        return getattr(collection, identifier)
+    except AttributeError:
+        return collection[identifier]
+
+
+def gn_set_input_value(mod: bpy.types.NodesModifier, identifier: str, value):
+    if _GN_RNA_PROPERTIES:
+        _gn_socket_props(mod.properties.inputs, identifier).value = value
+    else:
+        mod[identifier] = value
+
+
+def gn_set_output_attribute(mod: bpy.types.NodesModifier, identifier: str, attribute_name: str):
+    if _GN_RNA_PROPERTIES:
+        _gn_socket_props(mod.properties.outputs, identifier).attribute_name = attribute_name
+    else:
+        mod[identifier + "_attribute_name"] = attribute_name
+        mod[identifier + "_use_attribute"] = True
+
+
+def gn_get_output_attribute(mod: bpy.types.NodesModifier, identifier: str) -> str:
+    try:
+        if _GN_RNA_PROPERTIES:
+            return _gn_socket_props(mod.properties.outputs, identifier).attribute_name
+        return mod[identifier + "_attribute_name"]
+    except (KeyError, AttributeError):
+        return ""
+
+
 def create_tinted_shader_graph(obj: bpy.types.Object):
     attribute_to_remove = []
     modifiers_to_remove = []
@@ -186,9 +223,9 @@ def create_tinted_shader_graph(obj: bpy.types.Object):
             for mat in obj.data.materials:
                 tint_node = get_tint_sampler_node(mat)
                 if tint_node is not None:
-                    output_id = mod.node_group.interface.items_tree.get("Tint Color")
+                    output_id = mod.node_group.interface.items_tree.get("Tint Color") if mod.node_group else None
                     if output_id:
-                        attr_name = mod[output_id.identifier + "_attribute_name"]
+                        attr_name = gn_get_output_attribute(mod, output_id.identifier)
                         if attr_name and attr_name in obj.data.attributes:
                             attribute_to_remove.append(attr_name)
 
@@ -244,14 +281,13 @@ def create_tint_geom_modifier(
 
     # set input / output variables
     input_id = tnt_ng.interface.items_tree["Color Attribute"].identifier
-    mod[input_id] = input_color_attr_name if input_color_attr_name is not None else ""
+    gn_set_input_value(mod, input_id, input_color_attr_name if input_color_attr_name is not None else "")
 
     input_palette_id = tnt_ng.interface.items_tree["Palette Texture"].identifier
-    mod[input_palette_id] = palette_img
+    gn_set_input_value(mod, input_palette_id, palette_img)
 
     output_id = tnt_ng.interface.items_tree["Tint Color"].identifier
-    mod[output_id + "_attribute_name"] = tint_color_attr_name
-    mod[output_id + "_use_attribute"] = True
+    gn_set_output_attribute(mod, output_id, tint_color_attr_name)
 
     return mod
 
