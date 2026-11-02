@@ -3,7 +3,7 @@
 The RDR2 fragment exporter works by *patching* the fragment XML that was originally imported: everything Sollumz can
 not (yet) rebuild from Blender data (skeleton, joints, physics, collision bounds, bone transforms, glass...) is kept
 exactly as it was in the source file, and only the parts that are edited in Blender (shader group, drawable models,
-extents, physics group values) are replaced.
+extents, physics group values, bone positions and rotations) are replaced.
 
 This module intentionally has no ``bpy``/``mathutils`` dependency so it can be unit tested outside Blender.
 """
@@ -219,6 +219,28 @@ def patch_group_item(item: ET.Element, values: dict[str, float], flags_bits: Opt
                     el.set("value", str(new_flags))
                     changed += 1
     return changed
+
+
+def skeleton_bone_items(root: ET.Element) -> list[ET.Element]:
+    """The bones of the main drawable's skeleton, in file order."""
+    return root.findall("Drawable/Skeleton/Bones/Item")
+
+
+def bone_rest(item: ET.Element) -> tuple[int, int, tuple[float, float, float], tuple[float, float, float, float]]:
+    """(tag, parent index, position xyz, rotation wxyz) of a skeleton bone."""
+    pos, rot = item.find("Position"), item.find("Rotation")
+    return (int(item.find("Tag").get("value")), int(item.find("ParentIndex").get("value")),
+            tuple(float(pos.get(c)) for c in "xyz"), tuple(float(rot.get(c)) for c in "wxyz"))
+
+
+def set_bone_rest(item: ET.Element, position: Iterable[float], rotation_wxyz: Iterable[float]) -> None:
+    """Write a bone's position and rotation (relative to its parent). Everything else stays."""
+    pos, rot = item.find("Position"), item.find("Rotation")
+    for c, v in zip("xyz", position):
+        pos.set(c, _fmt(v))
+    w, x, y, z = rotation_wxyz
+    for c, v in zip("xyzw", (x, y, z, w)):
+        rot.set(c, _fmt(v))
 
 
 def find_group_items(root: ET.Element) -> dict[str, ET.Element]:

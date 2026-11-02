@@ -90,6 +90,7 @@ def create_ydd_xml(
         # Blender sessions as long as the source file stays on disk.
         if current_game() == SollumzGame.RDR and not exclude_skeleton:
             _restore_rdr2_skeleton_from_source(child, drawable_xml)
+            _apply_rdr2_bone_edits(child, drawable_xml, _rdr2_armatures(ydd_obj, ydd_armature))
 
         if current_game() == SollumzGame.GTA:
             ydd_xml.append(drawable_xml)
@@ -209,6 +210,71 @@ def _stash_rdr2_skeleton_data(drawable_xml, drawable_obj: bpy.types.Object):
             print(f"[SollumzRDR2]   STASH FAILED ExtraSkeletons: {e}")
     else:
         print(f"[SollumzRDR2]   SKIP: no extra_skeletons")
+
+
+def _rdr2_armatures(ydd_obj: bpy.types.Object, ydd_armature) -> list[bpy.types.Object]:
+    """The armatures a drawable dictionary's bones can be edited in: the main (merged) one
+    first, then the per-drawable copies under ArmatureList."""
+    out = []
+    for obj in [ydd_armature, ydd_obj, *ydd_obj.children_recursive]:
+        if obj is not None and obj.type == "ARMATURE" and obj not in out:
+            out.append(obj)
+    return out
+
+
+def _apply_rdr2_bone_edits(drawable_obj: bpy.types.Object, drawable_xml, armatures: list[bpy.types.Object]) -> int:
+    """Write bones moved or rotated in Blender into the skeletons restored from the source file.
+
+    The skeletons are exported as they were imported (everything Blender cannot hold is kept),
+    which also threw away any bone edit. Now each bone's rest transform relative to its parent
+    is read back from the armatures -- the main one first, then the ArmatureList copies -- and
+    where it differs from the file (more than 0.1 mm or a tiny rotation) it replaces the file's
+    position and rotation. Untouched bones stay exactly as imported. Returns the bones changed.
+
+    Only bones the drawable's own skeletons carry can change here: the ped's skeleton
+    (meta_base_*.yft) is a separate file.
+    """
+    from mathutils import Quaternion, Vector
+
+    skeletons = []
+    if drawable_xml.skeleton is not None and getattr(drawable_xml.skeleton, "bones", None):
+        skeletons.append(drawable_xml.skeleton)
+    skeletons += [s for s in (getattr(drawable_xml, "extra_skeletons", None) or []) if getattr(s, "bones", None)]
+    if not skeletons or not armatures:
+        return 0
+
+    bone_by_tag = [{int(b.bone_properties.tag): b for b in arm.data.bones} for arm in armatures]
+    changed = []
+    for skeleton in skeletons:
+        bones = list(skeleton.bones)
+        root_parent_tag = int(getattr(skeleton, "parent_bone_tag", 0) or 0)
+        for bone_xml in bones:
+            parent_index = int(bone_xml.parent_index)
+            has_parent = 0 <= parent_index < len(bones)
+            parent_tag = int(bones[parent_index].tag) if has_parent else root_parent_tag
+            t0 = Vector(bone_xml.translation)
+            q0 = Quaternion(bone_xml.rotation).normalized()
+            for tags in bone_by_tag:
+                bone = tags.get(int(bone_xml.tag))
+                if bone is None:
+                    continue
+                parent = tags.get(parent_tag) if parent_tag else None
+                if has_parent and parent is None:
+                    continue                            # cannot tell where it sits relative to its parent
+                local = parent.matrix_local.inverted() @ bone.matrix_local if parent is not None else bone.matrix_local
+                t, q = local.to_translation(), local.to_quaternion().normalized()
+                if (t - t0).length <= 1e-4 and 1.0 - abs(q.dot(q0)) <= 1e-6:
+                    continue
+                if q.dot(q0) < 0:
+                    q.negate()                          # same rotation, keep the file's sign
+                bone_xml.translation = t
+                bone_xml.rotation = q
+                changed.append(bone_xml.name)
+                break
+    if changed:
+        logger.info(f"RDR2: exported {len(changed)} edited bone(s) of '{drawable_obj.name}': "
+                    f"{', '.join(changed[:8])}{'...' if len(changed) > 8 else ''}")
+    return len(changed)
 
 
 def _restore_rdr2_skeleton_from_source(drawable_obj: bpy.types.Object, drawable_xml):

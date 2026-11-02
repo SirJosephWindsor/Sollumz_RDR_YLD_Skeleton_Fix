@@ -8,9 +8,12 @@ Blender is replaced:
 - main drawable: shader group (materials), models for every LOD, extents
 - physics child drawables (e.g. the lid of a pocket watch): models for every LOD, extents
 - physics group values (strength, joint stiffness, soft angles, flags, scales...) of bones that already had a group
+- bone positions and rotations: every skeleton bone moved or rotated in Blender (in edit mode) gets its new rest
+  transform relative to its parent; untouched bones stay exactly as in the source file. (BoneTransforms are the pose
+  relative to the rest -- identity in the game's files -- and are kept.)
 
-NOT exported (kept from the template): skeleton/bone edits, joint limits, collision bounds, physics children
-layout/masses, glass windows. Adding/removing physics children or bones is not supported.
+NOT exported (kept from the template): adding/removing/renaming bones, bone flags, joint limits, collision bounds,
+physics children layout/masses, glass windows. Adding/removing physics children is not supported.
 
 The template is looked up in this order:
 1. the copy embedded in the armature object at import time
@@ -193,6 +196,40 @@ def _group_values(bone: bpy.types.Bone) -> tuple[dict[str, float], list[bool]]:
     return values, [bool(f) for f in props.flags]
 
 
+def _patch_skeleton(root: ET.Element, armature_obj: bpy.types.Object) -> list[str]:
+    """Write bones moved or rotated in Blender into the template's skeleton. Returns their names.
+
+    The importer builds each bone from its file transform composed with its parent's, so a
+    bone's rest matrix relative to its parent bone gives the file's position and rotation back;
+    where that differs from the file (more than 0.1 mm or a tiny rotation) it was edited."""
+    from mathutils import Quaternion, Vector
+
+    items = patch.skeleton_bone_items(root)
+    if not items or armature_obj is None or armature_obj.type != "ARMATURE":
+        return []
+    rests = [patch.bone_rest(item) for item in items]
+    bone_by_tag = {int(b.bone_properties.tag): b for b in armature_obj.data.bones}
+    changed = []
+    for item, (tag, parent_index, position, rotation) in zip(items, rests):
+        bone = bone_by_tag.get(tag)
+        if bone is None:
+            continue
+        has_parent = 0 <= parent_index < len(rests)
+        parent = bone_by_tag.get(rests[parent_index][0]) if has_parent else None
+        if has_parent and parent is None:
+            continue
+        local = parent.matrix_local.inverted() @ bone.matrix_local if parent is not None else bone.matrix_local
+        t, q = local.to_translation(), local.to_quaternion().normalized()
+        q0 = Quaternion(rotation).normalized()
+        if (t - Vector(position)).length <= 1e-4 and 1.0 - abs(q.dot(q0)) <= 1e-6:
+            continue
+        if q.dot(q0) < 0:
+            q.negate()                                  # same rotation, keep the file's sign
+        patch.set_bone_rest(item, t, (q.w, q.x, q.y, q.z))
+        changed.append(item.findtext("Name") or str(tag))
+    return changed
+
+
 def export_rdr_yft(frag_obj: bpy.types.Object, filepath: Optional[str]) -> bool:
     """If filepath is None, a dry run is done and no files are written."""
     from .yftexport import locate_fragment_objects
@@ -274,13 +311,20 @@ def export_rdr_yft(frag_obj: bpy.types.Object, filepath: Optional[str]) -> bool:
         values, flags = _group_values(bone)
         changed_groups += 1 if patch.patch_group_item(item, values, flags) else 0
 
+    # --- skeleton: bones moved or rotated in Blender ------------------------------------------------------------
+    bones_changed = _patch_skeleton(root, frag.fragment)
+    if bones_changed:
+        logger.info(f"Exported {len(bones_changed)} edited bone(s): {', '.join(bones_changed[:8])}"
+                    f"{'...' if len(bones_changed) > 8 else ''}")
+
     if filepath:
         indent(root)
         ET.ElementTree(root).write(filepath, encoding="UTF-8", xml_declaration=True)
         write_embedded_textures(frag_obj, filepath)
         logger.info(
             f"Exported RDR2 fragment '{filepath}' (drawable + {len(assignments)} physics child drawable(s), "
-            f"{changed_groups} physics group(s) changed). Skeleton, joints and collisions are kept from the original."
+            f"{changed_groups} physics group(s) changed, {len(bones_changed)} bone(s) edited). Joints and collisions "
+            "are kept from the original."
         )
 
     return True
