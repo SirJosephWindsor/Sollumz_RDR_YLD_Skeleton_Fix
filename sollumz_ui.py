@@ -219,6 +219,7 @@ class SOLLUMZ_PT_export_drawable(bpy.types.Panel, SollumzExportSettingsPanel):
         layout.prop(settings, "export_with_ytyp")
         layout.prop(settings, "rdr_preserve_imported_tangents")
         layout.prop(settings, "rdr_cloth_rebind")
+        layout.prop(settings, "rdr_cloth_sim_mode")
         layout.prop(settings, "mesh_domain", expand=True)
 
 
@@ -557,6 +558,13 @@ class SOLLUMZ_PT_RDR2_CLOTH_SIM_PANEL(bpy.types.Panel):
             box.label(text=path or "no path set")
 
         layout.operator("sollumz.relink_cloth_yld", icon="FILE_FOLDER")
+
+        box = layout.box()
+        box.label(text="New proxy mesh:", icon="MOD_CLOTH")
+        box.label(text="select it, then this mesh (active), and click:")
+        box.operator("sollumz.rdr_use_as_cloth_sim", icon="MOD_CLOTH")
+        if obj.vertex_groups.get("PINNED") is None:
+            box.label(text="No PINNED group: pinning comes from the nearest original vertices", icon="INFO")
 
 
 class SOLLUMZ_PT_ENTITY_PANEL(bpy.types.Panel):

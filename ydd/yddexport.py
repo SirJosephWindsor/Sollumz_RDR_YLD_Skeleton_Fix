@@ -21,6 +21,9 @@ def export_ydd(ydd_obj: bpy.types.Object, filepath: Optional[str]) -> bool:
     from ..ydr.rdr_cloth_binding import reset_cloth_export_state
     reset_cloth_export_state()
 
+    if current_game() == SollumzGame.RDR:
+        _prepare_rdr2_cloth_sim_meshes(ydd_obj)
+
     with cloth_enter_export_context(ydd_obj):
         # Export a cloth dictionary .yld.xml if there is any cloth in the drawable dictionary
         yld_xml = cloth_char_export_dictionary(ydd_obj)
@@ -362,6 +365,35 @@ def _cloth_sim_belongs_to(sim_obj: bpy.types.Object, ydd_obj: bpy.types.Object) 
     return len(ydds) == 1
 
 
+def _rdr2_cloth_sim_objects(ydd_obj: bpy.types.Object) -> list:
+    return [obj for obj in bpy.data.objects
+            if obj.get("sz_rdr_cloth_sim") and obj.get("sz_rdr_cloth_name")
+            and _cloth_sim_belongs_to(obj, ydd_obj)]
+
+
+def _prepare_rdr2_cloth_sim_meshes(ydd_obj: bpy.types.Object):
+    """Before the item is exported: decide per simulation mesh whether its .yld simulation is
+    rebuilt, and for a rebuild put its pinned vertices first, so the item's cloth vertices are
+    bound to the simulation exactly as the .yld will hold it (ydr/rdr_cloth_sim_build.py)."""
+    from ..ydr import rdr_cloth_sim_build as build
+
+    mode = getattr(get_export_settings(), "rdr_cloth_sim_mode", "AUTO")
+    for sim_obj in _rdr2_cloth_sim_objects(ydd_obj):
+        if sim_obj.type != "MESH":
+            continue
+        try:
+            action = build.prepare(sim_obj, mode)
+        except Exception as e:
+            logger.error(f"Cloth simulation mesh '{sim_obj.name}' could not be prepared for export ({e}); "
+                         f"its .yld is not exported.")
+            sim_obj["_sz_sim_action"] = "refuse"
+            continue
+        if action == build.REBUILD:
+            logger.info(f"Cloth simulation mesh '{sim_obj.name}': its vertices, faces or pinning changed, so "
+                        f"the cloth simulation is built from it ({len(sim_obj.data.vertices)} vertices, "
+                        f"{sim_obj.get('sz_cloth_pinned_count', 0)} pinned).")
+
+
 def _export_rdr2_cloth_sim_meshes(ydd_obj: bpy.types.Object, ydd_filepath: str):
     """Find any cloth sim mesh objects, update vertex positions in the yld, and write it."""
     import os, shutil
@@ -369,9 +401,7 @@ def _export_rdr2_cloth_sim_meshes(ydd_obj: bpy.types.Object, ydd_filepath: str):
     from .yddimport import make_yld_filepath
 
     # Find the cloth sim mesh objects of this drawable dictionary (not every one in the .blend)
-    sim_objs = [obj for obj in bpy.data.objects
-                if obj.get("sz_rdr_cloth_sim") and obj.get("sz_rdr_cloth_name")
-                and _cloth_sim_belongs_to(obj, ydd_obj)]
+    sim_objs = _rdr2_cloth_sim_objects(ydd_obj)
 
     if not sim_objs:
         return
@@ -457,6 +487,26 @@ def _export_rdr2_cloth_sim_meshes(ydd_obj: bpy.types.Object, ydd_filepath: str):
             if len(mesh.vertices) == 0:
                 continue
 
+            from ..ydr import rdr_cloth_sim_build as build
+            action = sim_obj.get("_sz_sim_action", build.SAME)
+            if action == "refuse":
+                continue
+            if action == build.REBUILD:
+                summary = build.rebuild_controller(target_controller, sim_obj)
+                logger.info(
+                    f"Cloth '{cloth_name}': built the simulation from '{sim_obj.name}': {summary['vertices']} "
+                    f"vertices ({summary['pinned']} pinned), {summary['triangles']} triangles, "
+                    f"{summary['springs']} springs, skinned to {summary['bones']} bones.")
+                if getattr(get_export_settings(), "rdr_cloth_rebind", "AUTO") != "OFF":
+                    from ..ydr.rdr_cloth_binding import (
+                        find_drawable_for_cloth_sim, recorded_morph_points, write_morph_positions)
+                    drawable_obj = find_drawable_for_cloth_sim(sim_obj)
+                    points = recorded_morph_points(drawable_obj.name) if drawable_obj is not None else None
+                    if points is not None:
+                        write_morph_positions(target_controller, points)
+                updated = True
+                continue
+
             unkc_vals = list(sim_obj.get("sz_cloth_unkc", [512] * len(mesh.vertices)))
             unke_vals = list(sim_obj.get("sz_cloth_unke", [8200] * len(mesh.vertices)))
 
@@ -493,6 +543,9 @@ def _export_rdr2_cloth_sim_meshes(ydd_obj: bpy.types.Object, ydd_filepath: str):
                     logger.info(
                         f"Cloth '{cloth_name}': rebuilt the cloth-driven position list "
                         f"(MorphController) from the exported mesh.")
+
+            if action == build.SKIN and build.patch_skinning(target_controller, sim_obj):
+                logger.info(f"Cloth '{cloth_name}': wrote the simulation mesh's edited bone weights.")
 
             print(f"[SollumzRDR2] Updated cloth sim '{cloth_name}' ({len(new_verts)} verts)")
             updated = True

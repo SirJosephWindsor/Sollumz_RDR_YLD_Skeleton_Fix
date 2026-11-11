@@ -415,11 +415,16 @@ def cloth_sim_positions_and_tris(sim_obj):
     mat = sim_obj.matrix_world
     verts = np.array([tuple(mat @ v.co) for v in sim_obj.data.vertices], dtype=np.float64)
     tris = sim_obj.get("sz_cloth_tri_indices")
-    if tris is not None and len(tris) >= 3:
+    if tris is not None and len(tris) >= 3 and max(tris) < len(verts):
         tris = np.array(list(tris), dtype=np.int64).reshape((-1, 3))
     else:
-        tris = np.array([tuple(p.vertices) for p in sim_obj.data.polygons if len(p.vertices) == 3],
-                        dtype=np.int64).reshape((-1, 3))
+        # A new proxy mesh (or one whose stored list belongs to another mesh): its own faces,
+        # quads and n-gons triangulated the way the yld export writes them.
+        mesh = sim_obj.data
+        mesh.calc_loop_triangles()
+        tris = np.empty(len(mesh.loop_triangles) * 3, dtype=np.int64)
+        mesh.loop_triangles.foreach_get("vertices", tris)
+        tris = tris.reshape((-1, 3))
     # Degenerate entries (repeated corners) are padding in some files.
     keep = (tris[:, 0] != tris[:, 1]) & (tris[:, 1] != tris[:, 2]) & (tris[:, 0] != tris[:, 2])
     return verts, tris[keep]

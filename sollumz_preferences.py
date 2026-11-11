@@ -104,6 +104,25 @@ class SollumzExportSettings(PropertyGroup):
         update=_save_preferences_on_update
     )
 
+    rdr_cloth_sim_mode: EnumProperty(
+        name="RDR Cloth Sim Mesh",
+        description="What is written to the .yld for an RDR2 cloth simulation mesh",
+        items=(
+            ("AUTO", "Auto",
+             "Build the cloth simulation from the mesh when its vertices, faces or pinning changed (a new "
+             "proxy mesh), update only the bone skinning when only its bone weights changed, and only the "
+             "positions otherwise. An unedited simulation exports exactly as imported"),
+            ("ALWAYS", "Always Rebuild",
+             "Always build the cloth simulation from the mesh (springs, pinning, skinning, triangles). Bend "
+             "springs of the original are not kept"),
+            ("POSITIONS", "Positions Only",
+             "Only write moved vertex positions into the original .yld. A mesh with other vertices or faces "
+             "is refused (its .yld is not written), since it would explode in-game"),
+        ),
+        default="AUTO",
+        update=_save_preferences_on_update
+    )
+
     rdr_cloth_rebind: EnumProperty(
         name="RDR Cloth Binding",
         description=(
@@ -843,6 +862,7 @@ class SollumzAddonPreferences(AddonPreferences):
         box.prop(settings, "export_with_ytyp")
         box.prop(settings, "rdr_preserve_imported_tangents")
         box.prop(settings, "rdr_cloth_rebind")
+        box.prop(settings, "rdr_cloth_sim_mode")
         box.prop(settings, "mesh_domain", expand=True)
 
         _section_header(box, "Fragment")

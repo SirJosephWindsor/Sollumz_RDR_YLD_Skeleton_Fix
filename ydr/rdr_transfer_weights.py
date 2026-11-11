@@ -24,10 +24,11 @@ with their tags and flags, so they export as the same bones.
 
 import bmesh
 import bpy
+from bpy.props import EnumProperty
 from bpy.types import Operator
 
 from .. import logger
-from ..sollumz_properties import LODLevel
+from ..sollumz_properties import LODLevel, SOLLUMZ_UI_NAMES
 from ..tools.meshhelper import STORED_WEIGHTS_SIGNATURE_PROP
 
 MAX_BONES_PER_VERTEX = 8
@@ -206,6 +207,21 @@ class SOLLUMZ_OT_rdr_transfer_weights(Operator):
                       "unused vertex groups. At most 8 bones per vertex, normalized")
     bl_options = {"REGISTER", "UNDO"}
 
+    source_lod: EnumProperty(
+        name="Source LOD",
+        description=("Which LOD of the first mesh to take the weights from. A lower LOD often has the full bone "
+                     "weights where the High LOD is driven by cloth (NPC hair: the Medium LOD)"),
+        items=(
+            ("ACTIVE", "Shown LOD", "The LOD the first mesh shows now"),
+            (LODLevel.VERYHIGH, "Very High", ""),
+            (LODLevel.HIGH, "High", ""),
+            (LODLevel.MEDIUM, "Medium", ""),
+            (LODLevel.LOW, "Low", ""),
+            (LODLevel.VERYLOW, "Very Low", ""),
+        ),
+        default="ACTIVE",
+    )
+
     @classmethod
     def poll(cls, context):
         target = context.active_object
@@ -215,19 +231,33 @@ class SOLLUMZ_OT_rdr_transfer_weights(Operator):
     def execute(self, context):
         target = context.active_object
         source = next(o for o in context.selected_objects if o.type == "MESH" and o != target)
+
+        lods = getattr(source, "sz_lods", None)
+        shown_lod = lods.active_lod_level if lods is not None else None
+        if self.source_lod != "ACTIVE":
+            if lods is None or lods.get_lod(self.source_lod).mesh is None:
+                self.report({"ERROR"}, f"Transfer Weights: '{source.name}' has no {SOLLUMZ_UI_NAMES.get(self.source_lod, self.source_lod)} "
+                                       f"LOD mesh")
+                return {"CANCELLED"}
+            if shown_lod != self.source_lod:
+                lods.active_lod_level = self.source_lod
         try:
             result = transfer_weights(source, target)
         except Exception as e:
             self.report({"ERROR"}, f"Transfer Weights: {e}")
             return {"CANCELLED"}
+        finally:
+            if lods is not None and lods.active_lod_level != shown_lod:
+                lods.active_lod_level = shown_lod
 
         # leave the selection as the user had it
         source.select_set(True)
         target.select_set(True)
         context.view_layer.objects.active = target
 
+        from_lod = "" if self.source_lod == "ACTIVE" else f" ({SOLLUMZ_UI_NAMES.get(self.source_lod, self.source_lod)} LOD)"
         msg = (f"'{target.name}' now has {result['groups']} vertex groups weighted from '{source.name}'"
-               f" ({result['removed_groups']} unused removed)")
+               f"{from_lod} ({result['removed_groups']} unused removed)")
         if result["armature"]:
             msg += f"; added an armature modifier for '{result['armature']}'"
         if result["bones_added"]:

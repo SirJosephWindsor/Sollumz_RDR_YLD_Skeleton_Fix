@@ -886,6 +886,14 @@ def _create_rdr2_cloth_sim_mesh(drawable_obj: Object, cloth, armature_obj: Objec
     except Exception as e:
         logger.warning(f"RDR2 cloth sim: could not keep a copy of '{mesh_name}' on the item ({e})")
 
+    # The simulation's pinning and bone skinning as vertex groups: visible, editable, and what a
+    # new proxy mesh takes over (ydr/rdr_cloth_sim_build.py).
+    try:
+        from ..ydr.rdr_cloth_sim_build import add_sim_vertex_groups
+        add_sim_vertex_groups(sim_obj, controller._xml_element, armature_obj)
+    except Exception as e:
+        logger.warning(f"RDR2 cloth sim: could not add the pinning/skinning vertex groups to '{mesh_name}' ({e})")
+
     # Make it semi-transparent and a different color so it's visually distinct
     sim_obj.display_type = 'WIRE'
 
