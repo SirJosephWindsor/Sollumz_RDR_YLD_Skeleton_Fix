@@ -176,6 +176,7 @@ class SOLLUMZ_PT_import_ydd(bpy.types.Panel, SollumzImportSettingsPanel):
         row = layout.row()
         row.enabled = settings.import_ext_skeleton
         row.prop(settings, "rdr_builtin_skeletons")
+        layout.prop(settings, "rdr_show_weapon_placements")
         layout.prop(settings, "rdr_game_cloth")
         layout.prop(settings, "rdr_cutout_as_opaque")
         layout.prop(settings, "rdr_auto_textures")
@@ -248,9 +249,20 @@ class SOLLUMZ_PT_export_ydd(bpy.types.Panel, SollumzExportSettingsPanel):
         layout.prop(settings, "exclude_skeleton")
 
 
+class SOLLUMZ_PT_export_ycd(bpy.types.Panel, SollumzExportSettingsPanel):
+    bl_label = "Animation (RDR2)"
+    bl_order = 5
+
+    def draw_settings(self, layout: bpy.types.UILayout, settings: SollumzExportSettings):
+        layout.prop(settings, "rdr_build_ycd")
+        col = layout.column()
+        col.enabled = settings.rdr_build_ycd
+        col.prop(settings, "rdr_ycd_compress")
+
+
 class SOLLUMZ_PT_export_ymap(bpy.types.Panel, SollumzExportSettingsPanel):
     bl_label = "Ymap"
-    bl_order = 5
+    bl_order = 6
 
     def draw_settings(self, layout: bpy.types.UILayout, settings: SollumzExportSettings):
         layout.prop(settings, "ymap_exclude_entities")

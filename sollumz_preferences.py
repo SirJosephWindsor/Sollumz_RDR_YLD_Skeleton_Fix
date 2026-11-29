@@ -35,6 +35,20 @@ def _save_preferences_on_update(self, context):
     _save_preferences()
 
 
+_LOADING_PREFERENCES = False
+
+
+def _weapon_placements_on_update(self, context):
+    _save_preferences()
+    if _LOADING_PREFERENCES:
+        return  # restoring the saved value at startup: leave the open file alone
+    try:
+        from .ydr.rdr_weapon_bones import apply_to_all
+        apply_to_all(self.rdr_show_weapon_placements)
+    except Exception:
+        pass  # no file data available (e.g. while Blender starts)
+
+
 class SollumzExportSettings(PropertyGroup):
     limit_to_selected: BoolProperty(
         name="Limit to Selected",
@@ -47,6 +61,28 @@ class SollumzExportSettings(PropertyGroup):
         name="Exclude Skeleton",
         description="Exclude skeleton from export. Usually done with mp ped components",
         default=False,
+        update=_save_preferences_on_update
+    )
+
+    rdr_build_ycd: BoolProperty(
+        name="Build Game .ycd",
+        description=(
+            "Also write the game-ready RDR2 .ycd next to the exported .ycd.xml, through your "
+            "CodeX install. Converting the XML in CodeX yourself gives a file the game cannot "
+            "use: CodeX files the clips under the wrong lookup key and cannot rebuild compressed "
+            "channels. Needs CodeX 29 (.NET 10)"
+        ),
+        default=True,
+        update=_save_preferences_on_update
+    )
+
+    rdr_ycd_compress: BoolProperty(
+        name="Compress Animations",
+        description=(
+            "Store animated values the way the game's own files do (quantized, error below "
+            "0.00001), for game-sized files. Off writes them uncompressed (about 3 times bigger)"
+        ),
+        default=True,
         update=_save_preferences_on_update
     )
 
@@ -225,6 +261,18 @@ class SollumzImportSettings(PropertyGroup):
         ),
         default=True,
         update=_save_preferences_on_update
+    )
+
+    rdr_show_weapon_placements: BoolProperty(
+        name="Show Weapon Placements",
+        description=(
+            "Draw a revolver, long arm, bow, knife, lantern or satchel on the RDR2 bones the game "
+            "puts them on (holsters, hands, back, belt, boot) on every imported RDR2 skeleton, at "
+            "their real size and angle. Turning it on or off also adds or removes them on the "
+            "skeletons already in the file. Display only: nothing is exported"
+        ),
+        default=False,
+        update=_weapon_placements_on_update
     )
 
     rdr_game_cloth: BoolProperty(
@@ -825,6 +873,7 @@ class SollumzAddonPreferences(AddonPreferences):
         _section_header(box, "Drawable Dictionary")
         box.prop(settings, "import_ext_skeleton")  # Drawable Dictionary
         box.prop(settings, "rdr_builtin_skeletons")
+        box.prop(settings, "rdr_show_weapon_placements")
         box.prop(settings, "rdr_game_cloth")
         box.prop(settings, "rdr_cutout_as_opaque")
 
@@ -870,6 +919,12 @@ class SollumzAddonPreferences(AddonPreferences):
 
         _section_header(box, "Drawable Dictionary")
         box.prop(settings, "exclude_skeleton")
+
+        _section_header(box, "Animation (RDR2)")
+        box.prop(settings, "rdr_build_ycd")
+        col = box.column()
+        col.enabled = settings.rdr_build_ycd
+        col.prop(settings, "rdr_ycd_compress")
 
         _section_header(box, "YMAP")
         box.prop(settings, "ymap_exclude_entities")
@@ -1085,7 +1140,12 @@ def _load_preferences():
         else:
             config_dict[section] = dict(config[section])
 
-    _update_bpy_struct_from_dict(addon_prefs, config_dict, eval_strings=True)
+    global _LOADING_PREFERENCES
+    _LOADING_PREFERENCES = True
+    try:
+        _update_bpy_struct_from_dict(addon_prefs, config_dict, eval_strings=True)
+    finally:
+        _LOADING_PREFERENCES = False
 
     set_import_export_current_game(addon_prefs.default_game)
 

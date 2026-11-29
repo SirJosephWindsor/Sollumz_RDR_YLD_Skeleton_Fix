@@ -94,6 +94,11 @@ def draw_animation_properties(self, context):
         layout.prop(animation_properties, "hash")
         layout.prop(animation_properties, "action")
         template_animation_target_ID(layout, animation_properties, "target_id", "target_id_type")
+        summary = obj.get("sz_rdr_kept_summary")
+        if summary:
+            box = layout.box()
+            box.label(text=f"Kept game tracks: {summary}", icon="LOCKED")
+            box.label(text="Blender cannot show these; they are written back on export.", icon="BLANK1")
 
 
 def draw_range_properties(layout, obj, prop_start, prop_end, label):
@@ -165,6 +170,8 @@ def draw_clip_attribute(layout, attr, delete_op_cls):
     elif attr.type == "String":
         right_row.prop(attr, "value_string", text="")
     elif attr.type == "HashString":
+        right_row.prop(attr, "value_string", text="")
+    elif attr.type == "Int128":
         right_row.prop(attr, "value_string", text="")
 
     del_op = right_row.operator(delete_op_cls.bl_idname,
@@ -540,6 +547,11 @@ class SOLLUMZ_PT_ANIMATIONS_TOOL_PANEL(bpy.types.Panel):
         else:
             layout.operator(
                 ycd_ops.SOLLUMZ_OT_create_clip_dictionary.bl_idname)
+
+        active = context.active_object
+        if active is not None and active.type == "ARMATURE":
+            layout.separator()
+            layout.operator("sollumz.rdr_retarget", icon="ARMATURE_DATA")
 
 
 class ClipTagsOnTimelineDrawHandler:

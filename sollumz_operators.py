@@ -9,7 +9,7 @@ from bpy_extras.io_utils import ImportHelper
 from mathutils import Matrix, Quaternion
 from .sollumz_helper import SOLLUMZ_OT_base, SollumzExportError, find_sollumz_parent
 from .sollumz_properties import SollumType, SOLLUMZ_UI_NAMES, BOUND_TYPES, TimeFlagsMixin, ArchetypeType, LODLevel, SollumzGame
-from .sollumz_preferences import get_export_settings
+from .sollumz_preferences import get_export_settings, get_import_settings
 from .cwxml.drawable import YDR, YDD
 from .cwxml.fragment import YFT
 from .cwxml.bound import YBN
@@ -26,7 +26,7 @@ from .yft.yftexport import export_yft
 from .ybn.ybnimport import import_ybn
 from .ybn.ybnexport import export_ybn
 from .ynv.ynvimport import import_ynv
-from .ycd.ycdimport import import_ycd
+from .ycd.ycdimport import import_ycd, import_ycd_binary
 from .ycd.ycdexport import export_ycd
 from .ymap.ymapimport import import_ymap
 from .ymap.ymapexport import export_ymap
@@ -70,7 +70,8 @@ class SOLLUMZ_OT_import_assets(bpy.types.Operator, ImportHelper, TimedOperator):
     )
 
     filter_glob: bpy.props.StringProperty(
-        default="".join(f"*{filetype.file_extension};" for filetype in (YDR, YDD, YFT, YBN, YNV, YCD, YMAP, YTYP)),
+        default="".join(f"*{filetype.file_extension};" for filetype in (YDR, YDD, YFT, YBN, YNV, YCD, YMAP, YTYP))
+        + "*.ycd;",
         options={"HIDDEN", "SKIP_SAVE"},
         maxlen=255,
     )
@@ -89,6 +90,7 @@ class SOLLUMZ_OT_import_assets(bpy.types.Operator, ImportHelper, TimedOperator):
             filenames = [f.name for f in self.files]
             filenames, ytyp_filenames = self._separate_ytyp_filenames(filenames)
             filenames = self._dedupe_hi_yft_filenames(filenames)
+            armatures_before = {o.name for o in bpy.data.objects if o.type == "ARMATURE"}
 
             for filename in filenames:
                 filepath = os.path.join(self.directory, filename)
@@ -107,6 +109,9 @@ class SOLLUMZ_OT_import_assets(bpy.types.Operator, ImportHelper, TimedOperator):
                         import_ynv(filepath)
                     elif YCD.file_extension in filepath:
                         import_ycd(filepath)
+                    elif filepath.lower().endswith(".ycd"):
+                        # RDR2 game file, read straight from the game's format
+                        import_ycd_binary(filepath)
                     elif YMAP.file_extension in filepath:
                         import_ymap(filepath)
                     else:
@@ -116,6 +121,10 @@ class SOLLUMZ_OT_import_assets(bpy.types.Operator, ImportHelper, TimedOperator):
                 except:
                     logger.error(f"Error importing: {filepath} \n {traceback.format_exc()}")
                     return {"CANCELLED"}
+
+            if getattr(get_import_settings(context), "rdr_show_weapon_placements", False):
+                from .ydr.rdr_weapon_bones import show_on_new_armatures
+                show_on_new_armatures(armatures_before)
 
             # Import the .ytyps after all the assets to ensure that the archetypes get linked to their object in case
             # they are imported together

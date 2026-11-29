@@ -28,6 +28,7 @@ from ..tools.animationhelper import (
     action_fcurves,
 )
 from .properties import ClipAttribute, ClipTag, calculate_final_uv_transform_matrix
+from . import rdr_tracks
 
 from .. import logger
 
@@ -154,6 +155,13 @@ def sequence_items_from_armature(
     mover_rotations = []
     has_root_motion = False
     identity = Matrix.Identity(4)
+    # A game animation's mover is imported onto the object's delta transforms. The game's mover
+    # is absolute (a scene animation places the actor in the scene and turns it), so when those
+    # curves exist they are written as they are, even when static, instead of as motion
+    # relative to the first frame.
+    rig_action = armature.animation_data.action if armature.animation_data else None
+    delta_mover = rig_action is not None and any(
+        fc.data_path in ("delta_location", "delta_rotation_quaternion") for fc in action_fcurves(rig_action))
     scene = context.scene
     original_frame, original_subframe = scene.frame_current, scene.frame_subframe
     try:
@@ -183,32 +191,47 @@ def sequence_items_from_armature(
             position, rotation, scale = decompose_animation_transform(world_delta, f"Object, frame {frame}")
             if max(abs(v - 1) for v in scale) > 1e-5:
                 raise ValueError("Animated armature object scale is unsupported. Animate bones instead.")
-            mover_positions.append(position)
-            mover_rotations.append(rotation)
-            if max(abs(world_delta[r][c] - identity[r][c]) for r in range(4) for c in range(4)) > 1e-5:
+            if delta_mover:
+                mover_positions.append(evaluated.delta_location.copy())
+                q = evaluated.delta_rotation_quaternion.copy()
+                mover_rotations.append(q.normalized() if q.magnitude > 1e-9 else Quaternion())
                 has_root_motion = True
+            else:
+                mover_positions.append(position)
+                mover_rotations.append(rotation)
+                if max(abs(world_delta[r][c] - identity[r][c]) for r in range(4) for c in range(4)) > 1e-5:
+                    has_root_motion = True
     finally:
         scene.frame_set(original_frame, subframe=original_subframe)
 
     # Detect evaluated object motion, including constraints and drivers, relative to the first sample.
+    action = armature.animation_data.action if armature.animation_data else None
     if has_root_motion:
         tracks[(0, Track.MoverPosition)] = mover_positions
         tracks[(0, Track.MoverRotation)] = mover_rotations
 
     # Keep keyed bones and evaluated motion from constraints/drivers; omit static unkeyed bones.
-    action = armature.animation_data.action if armature.animation_data else None
     keyed_paths = set()
+    keyed_props = set()
     if action is not None:
         for fcurve in action_fcurves(action):
             if not fcurve.keyframe_points and not fcurve.sampled_points:
                 continue
-            match = re.match(r'^pose\.bones\["(?:\\.|[^"\\])*"\]', fcurve.data_path)
+            # Only transform curves mark a bone as animated: curves on a bone's custom properties
+            # (imported float tracks land on SKEL_ROOT) must not add root tracks to a face clip.
+            match = re.match(r'^(pose\.bones\["(?:\\.|[^"\\])*"\])\.(location|rotation_quaternion|rotation_euler|'
+                             r'rotation_axis_angle|scale)$', fcurve.data_path)
             if match:
-                keyed_paths.add(match.group())
+                keyed_paths.add(match.group(1))
+                keyed_props.add((match.group(1), match.group(2)))
     exported_bones = set()
     for tag, name in tagged:
         if armature.pose.bones[name].path_from_id() in keyed_paths:
             exported_bones.add(tag)
+            continue
+        if name.startswith(("RB_", "IK_")):
+            # Roll and IK helper bones are driven by the game itself (expressions, IK). The
+            # add-on's preview rig moves them with constraints; that is not animation to export.
             continue
         for track in bone_tracks:
             values = tracks[(tag, track)]
@@ -221,8 +244,45 @@ def sequence_items_from_armature(
             if changed:
                 exported_bones.add(tag)
                 break
-    tracks = {key: values for key, values in tracks.items()
-              if key[1] in (Track.MoverPosition, Track.MoverRotation) or key[0] in exported_bones}
+    # Like the game's own files: rotations for every exported bone, but a position only where
+    # it leaves the bone's rest offset (and always for SKEL_ROOT), and a scale only where it is
+    # not 1. Writing the rest offset of every bone would force this skeleton's proportions
+    # onto every ped that plays the animation.
+    rest_positions = {}
+    rest_rotations = {}
+    names = dict(tagged)
+    for tag, name in tagged:
+        bone = armature.data.bones[name]
+        rest = bone.parent.matrix_local.inverted() @ bone.matrix_local if bone.parent else bone.matrix_local
+        rest_positions[tag] = rest.to_translation()
+        rest_rotations[tag] = Quaternion() if (tag == 0 and bone.parent is None) else rest.to_quaternion()
+
+    def _keep(key) -> bool:
+        tag, track = key
+        if track in (Track.MoverPosition, Track.MoverRotation):
+            return True
+        if tag not in exported_bones:
+            return False
+        values = tracks[key]
+        if track == Track.BonePosition:
+            if tag == 0:
+                return True
+            rest = rest_positions[tag]
+            return any(max(abs(a - b) for a, b in zip(value, rest)) > 1e-4 for value in values)
+        if track == Track.BoneScale:
+            return any(max(abs(a - 1.0) for a in value) > 1e-4 for value in values)
+        if track == Track.BoneRotation:
+            # a bone keyed only on its position (an IK target in a game animation) keeps no
+            # rotation track as long as its rotation stays at rest
+            path = armature.pose.bones[names[tag]].path_from_id()
+            rotation_keyed = any((path, p) in keyed_props for p in
+                                 ("rotation_quaternion", "rotation_euler", "rotation_axis_angle"))
+            if path in keyed_paths and not rotation_keyed:
+                rest = rest_rotations[tag]
+                return any(abs(abs(value.dot(rest)) - 1.0) > 1e-6 for value in values)
+        return True
+
+    tracks = {key: values for key, values in tracks.items() if _keep(key)}
     if not tracks:
         raise ValueError("Animation has no keyed bones, evaluated bone motion or object root motion.")
 
@@ -243,10 +303,11 @@ def sequence_items_from_armature(
 
 def sequence_items_from_action(
         action: bpy.types.Action,
-        target_id: bpy.types.ID
+        target_id: bpy.types.ID,
+        frame_count: Optional[int] = None,
 ) -> SequenceItems:
     action_frame_range = action.frame_range
-    export_frame_count = get_action_export_frame_count(action)
+    export_frame_count = frame_count or get_action_export_frame_count(action)
     if import_export_current_game() == SollumzGame.RDR:
         target = get_target_from_id(target_id)
         if not isinstance(target_id, bpy.types.Armature) or target is None:
@@ -513,6 +574,10 @@ def sequence_data_from_frames_data(
             sequence_data.channels.append(build_values_channel(values_x, uniq_x))
             sequence_data.channels.append(build_values_channel(values_y, uniq_y))
             sequence_data.channels.append(build_values_channel(values_z, uniq_z))
+    elif track_format == TrackFormat.Quaternion and is_rdr:
+        # The game's layouts: StaticQuaternion or three floats + CachedQuaternion1 (never four floats).
+        for channel in rdr_tracks.quaternion_channels([(q.x, q.y, q.z, q.w) for q in frames_data]):
+            sequence_data.channels.append(channel)
     elif track_format == TrackFormat.Quaternion:
         values_x = []
         values_y = []
@@ -567,9 +632,18 @@ def animation_from_object(animation_obj: bpy.types.Object) -> Optional[ycdxml.An
     if action is None:
         raise ValueError(f"Animation '{animation_obj.name}' has no assigned Action.")
     export_frame_count = get_action_export_frame_count(action)
-    if export_frame_count == 0:
+    kept = rdr_tracks.stored(animation_obj) if is_rdr else None
+    action_is_empty = export_frame_count == 0
+    if action_is_empty and kept is not None:
+        # Only tracks Blender does not show (a face clip): keep the game's length.
+        export_frame_count = max(int(kept["frames"]), 2)
+    elif action_is_empty:
         logger.error(f"Action '{action.name}' has no keyframes. Used by animation '{animation_obj.name}'. Cannot export empty action.")
         return None
+    elif is_rdr:
+        # An imported game animation whose length is unchanged keeps the game's frame count
+        # (its own frame rate) instead of being resampled at the scene's.
+        export_frame_count = rdr_tracks.remembered_frames(animation_obj) or export_frame_count
 
     animation_type = ycdxml.RDRAnimation if is_rdr else ycdxml.Animation
     animation = animation_type()
@@ -578,8 +652,15 @@ def animation_from_object(animation_obj: bpy.types.Object) -> Optional[ycdxml.An
         animation.hash = animation.hash.removeprefix("pack:/").removesuffix(".anim")
         validate_rdr_animation_name(animation.hash)
     animation.frame_count = export_frame_count
-    animation.sequence_frame_limit = 255 if is_rdr else export_frame_count + 30
-    animation.duration = get_action_duration_secs(action)
+    # RDR2: one sequence, like the game's own files (single sequences of 2,000+ frames are
+    # common); very long animations are split into overlapping 1,024-frame sequences.
+    rdr_single = is_rdr and export_frame_count <= 1024
+    rdr_stride = export_frame_count if rdr_single else 1023
+    animation.sequence_frame_limit = rdr_stride if is_rdr else export_frame_count + 30
+    if action_is_empty:
+        animation.duration = float(kept["duration"])
+    else:
+        animation.duration = (rdr_tracks.remembered_duration(animation_obj) if is_rdr else None)             or get_action_duration_secs(action)
     animation.unknown10 = AnimationFlag.Default
 
     # signature: this value must be unique (used internally for animation caching)
@@ -587,30 +668,56 @@ def animation_from_object(animation_obj: bpy.types.Object) -> Optional[ycdxml.An
     animation.unknown1C = 0 if is_rdr else f"hash_{jenkhash.Generate(animation_properties.hash) + 1:08X}"
 
     target_id = animation_properties.target_id
-    sequence_items = sequence_items_from_action(action, target_id)
+    if action_is_empty:
+        sequence_items = {}
+    else:
+        try:
+            sequence_items = sequence_items_from_action(action, target_id, export_frame_count)
+        except ValueError as ex:
+            # A face clip: its Action only holds curves of kept tracks, no bone motion.
+            if kept is None or "no keyed bones" not in str(ex):
+                raise
+            sequence_items = {}
 
-    sequence_datas = [(bone_id, track, frames_data)
-                      for bone_id, bones_data in sequence_items.items()
-                      for track, frames_data in bones_data.items()]
-    sequence_datas.sort(key=lambda x: x[0] | (x[1].value << 16))
-    for bone_id, track, frames_data in sequence_datas:
-        if track == Track.MoverPosition or track == Track.MoverRotation:
+    # (bone id, track id, type id, channels for frames [start, start + count))
+    entries = []
+    for bone_id, bones_data in sequence_items.items():
+        for track, frames_data in bones_data.items():
+            def _bone_channels(start, count, track=track, frames_data=frames_data):
+                return sequence_data_from_frames_data(track, frames_data[start:start + count]).channels
+            entries.append((bone_id, track.value, TrackFormatMap[track].value, _bone_channels))
+    if kept is not None:
+        # A kept track wins over the same track baked from the armature: kept tracks are game data
+        # Blender cannot represent (a CachedQuaternion2 helper bone otherwise gets the rig's
+        # constraint result instead).
+        kept_entries = rdr_tracks.export_entries(kept, export_frame_count)
+        kept_keys = {(e[0], e[1]) for e in kept_entries}
+        entries = [e for e in entries if (e[0], e[1]) not in kept_keys]
+        for bone_id, track_id, type_id, kind, cached, columns in kept_entries:
+            def _kept_channels(start, count, kind=kind, cached=cached, columns=columns):
+                return rdr_tracks.entry_channels(kind, cached, columns, start, count)
+            entries.append((bone_id, track_id, type_id, _kept_channels))
+    entries.sort(key=lambda e: e[0] | (e[1] << 16))
+    for bone_id, track_id, type_id, _ in entries:
+        if track_id in (Track.MoverPosition.value, Track.MoverRotation.value):
             animation.unknown10 |= AnimationFlag.RootMotion
 
         seq_bone_id = animation_type.BoneIdList.BoneId()
         seq_bone_id.bone_id = bone_id
-        seq_bone_id.track = track.value
-        seq_bone_id.format = TrackFormatMap[track].value
+        seq_bone_id.track = track_id
+        seq_bone_id.format = type_id
         animation.bone_ids.append(seq_bone_id)
 
-    sequence_starts = range(0, export_frame_count - 1, 255) if is_rdr else (0,)
+    sequence_starts = (range(0, export_frame_count - 1, rdr_stride) if is_rdr and not rdr_single else (0,))
     for start in sequence_starts:
         sequence = animation_type.SequenceList.Sequence()
-        sequence.frame_count = min(256, export_frame_count - start) if is_rdr else export_frame_count
-        for bone_id, track, frames_data in sequence_datas:
-            sequence.sequence_data.append(sequence_data_from_frames_data(
-                track, frames_data[start:start + sequence.frame_count]
-            ))
+        sequence.frame_count = (min(rdr_stride + 1, export_frame_count - start) if is_rdr and not rdr_single
+                                else export_frame_count)
+        for _, _, _, make_channels in entries:
+            sequence_data = animation_type.SequenceDataList.SequenceData()
+            for channel in make_channels(start, sequence.frame_count):
+                sequence_data.channels.append(channel)
+            sequence.sequence_data.append(sequence_data)
         sequence.hash = (jenkhash.GenerateData(tostring(sequence.to_xml())) or 1) if is_rdr else "hash_00000000"
         animation.sequences.append(sequence)
 
@@ -635,6 +742,7 @@ def clip_attribute_to_xml(attr: ClipAttribute) -> ycdxml.AttributesList.Attribut
     elif attr.type == "Vector3":
         xml_attr = ycdxml.AttributesList.Vector3Attribute()
         xml_attr.value = Vector(attr.value_vec3)
+        object.__setattr__(xml_attr, "value_w", attr.value_vec3_w)
     elif attr.type == "Vector4":
         xml_attr = ycdxml.AttributesList.Vector4Attribute()
         xml_attr.value = Vector(attr.value_vec4)
@@ -644,10 +752,26 @@ def clip_attribute_to_xml(attr: ClipAttribute) -> ycdxml.AttributesList.Attribut
     elif attr.type == "HashString":
         xml_attr = ycdxml.AttributesList.HashStringAttribute()
         xml_attr.value = attr.value_string
+    elif attr.type == "Int128":
+        xml_attr = ycdxml.AttributesList.Int128Attribute()
+        xml_attr.value_low, xml_attr.value_high = parse_int128(attr.value_string)
     else:
         assert False, f"Unknown attribute type: {attr.type}"
     xml_attr.name_hash = attr.name
     return xml_attr
+
+
+def parse_int128(text: str) -> tuple[int, int]:
+    """'low high' -> two signed 64-bit halves (missing or invalid parts are 0)."""
+    halves = []
+    for part in (text or "").replace(",", " ").split()[:2]:
+        try:
+            value = int(part)
+        except ValueError:
+            value = 0
+        halves.append(max(-(1 << 63), min((1 << 63) - 1, value)))
+    halves += [0] * (2 - len(halves))
+    return halves[0], halves[1]
 
 
 def clip_attribute_calc_signature(attr: ClipAttribute) -> int:
@@ -668,6 +792,8 @@ def clip_attribute_calc_signature(attr: ClipAttribute) -> int:
         signature = jenkhash.Generate(attr.value_string, seed=signature)
     elif attr.type == "HashString":
         signature = jenkhash.name_to_hash(attr.value_string)
+    elif attr.type == "Int128":
+        signature = jenkhash.GenerateData(struct.pack("<2q", *parse_int128(attr.value_string)), seed=signature)
     else:
         assert False, f"Unknown attribute type: {attr.type}"
 
@@ -709,7 +835,9 @@ def clip_from_object(clip_obj: bpy.types.Object) -> ycdxml.Clip:
         raise ValueError("Clip duration must be positive.")
 
     is_single_animation = len(clip_properties.animations) == 1
-    if is_rdr and clip_properties.rdr_multi:
+    if is_rdr:
+        # Every clip in the game's files is a Multi clip (36,020 of 36,020 in 1,546 dictionaries);
+        # a one-animation clip is written as a Multi clip with one part.
         is_single_animation = False
 
     if is_single_animation:
@@ -746,8 +874,14 @@ def clip_from_object(clip_obj: bpy.types.Object) -> ycdxml.Clip:
             clip_animation = ycdxml.RDRMultiClipAnimation() if is_rdr else ycdxml.ClipAnimationsList.ClipAnimation()
 
             animation_properties = clip_animation_property.animation.animation_properties
-            duration_frames = get_action_duration_frames(animation_properties.action)
-            duration_secs = get_action_duration_secs(animation_properties.action)
+            if is_rdr:
+                first, last, duration_frames, duration_secs = rdr_tracks.timing(clip_animation_property.animation)
+                if duration_frames <= 0:
+                    raise ValueError(f"Animation '{clip_animation_property.animation.name}' has no length "
+                                     f"(its Action has no keyframes).")
+            else:
+                duration_frames = get_action_duration_frames(animation_properties.action)
+                duration_secs = get_action_duration_secs(animation_properties.action)
 
             clip_animation.animation_hash = animation_properties.hash
             clip_animation.start_time = (clip_animation_property.start_frame / duration_frames) * duration_secs
@@ -757,11 +891,15 @@ def clip_from_object(clip_obj: bpy.types.Object) -> ycdxml.Clip:
             clip_animation.rate = clip_animation_duration / clip_properties.duration
 
             if is_rdr:
-                first, last = animation_properties.action.frame_range
-                if (clip_animation_property.start_frame < first - 1e-4
-                        or clip_animation_property.end_frame > last + 1e-4
+                # link frames are stored in single precision: allow for that on long animations
+                tolerance = max(1e-4, abs(last) * 1e-6)
+                if (clip_animation_property.start_frame < first - tolerance
+                        or clip_animation_property.end_frame > last + tolerance
                         or clip_animation_property.end_frame <= clip_animation_property.start_frame):
-                    raise ValueError("Clip frame range must lie inside its Action keyed range.")
+                    raise ValueError(f"Clip '{clip_obj.name}': the frame range of its link to "
+                                     f"'{clip_animation_property.animation.name}' "
+                                     f"({clip_animation_property.start_frame:g}-{clip_animation_property.end_frame:g}) "
+                                     f"must lie inside the animation's range ({first:g}-{last:g}).")
                 clip_animation.animation_hash = animation_properties.hash.removeprefix("pack:/").removesuffix(".anim")
                 clip_animation.start_time -= first * duration_secs / duration_frames
                 clip_animation.end_time -= first * duration_secs / duration_frames
@@ -804,7 +942,8 @@ def clip_from_object(clip_obj: bpy.types.Object) -> ycdxml.Clip:
         xml_tag.name_hash = tag.name
         xml_tag.unk_hash = f"hash_{clip_tag_calc_signature(tag):08X}"
         if is_rdr:
-            xml_tag.unk_hash = clip_tag_calc_signature(tag) or 1
+            # unchanged game tags keep the game's own signature (the formula below is only close)
+            xml_tag.unk_hash = rdr_tracks.kept_signature(tag, True) or clip_tag_calc_signature(tag) or 1
         xml_tag.start_phase = tag.start_phase
         xml_tag.end_phase = tag.end_phase
         for attr in tag.attributes:
@@ -817,7 +956,7 @@ def clip_from_object(clip_obj: bpy.types.Object) -> ycdxml.Clip:
         xml_prop.name_hash = prop.name
         xml_prop.unk_hash = f"hash_{clip_property_calc_signature(prop):08X}"
         if is_rdr:
-            xml_prop.unk_hash = clip_property_calc_signature(prop) or 1
+            xml_prop.unk_hash = rdr_tracks.kept_signature(prop, False) or clip_property_calc_signature(prop) or 1
         for attr in prop.attributes:
             xml_prop.attributes.append(clip_attribute_to_xml(attr))
         xml_clip.properties.append(xml_prop)
@@ -894,10 +1033,18 @@ def export_ycd(obj: bpy.types.Object, filepath: str) -> bool:
             raise ValueError("Output must end in .ycd.xml.")
         clip_dict.name = path.name[:-8]
         validate_rdr_animation_name(clip_dict.name)
-        clip_dict.anim_dict.name = clip_dict.name
+        # every game file (and the working Emote Wheel mod) names its animation dictionary
+        # "<clip dictionary>-0" and hashes that name
+        clip_dict.anim_dict.name = clip_dict.name + "-0"
         for clip in clip_dict.clips:
             clip.dictionary = clip_dict.name
             clip.unknown30 = jenkhash.GenerateData(tostring(clip.to_xml())) or 1
 
     clip_dict.write_xml(filepath)
+    if isinstance(clip_dict, ycdxml.RDRClipDictionary):
+        from ..sollumz_preferences import get_export_settings
+        from . import rdr_ycd_build
+        settings = get_export_settings()
+        if getattr(settings, "rdr_build_ycd", True):
+            rdr_ycd_build.build(filepath, compress=getattr(settings, "rdr_ycd_compress", True))
     return True

@@ -726,6 +726,14 @@ def retarget_animation(animation_obj: bpy.types.Object, old_target_id: bpy.types
         fcurve.data_path = data_path
 
     # perform required transformations
+    # RDR2 SKEL_ROOT: the game's clips store the root as its change from the rest pose (the
+    # player and male skeletons bind it turned 180 degrees around Z, the clips use identity),
+    # which is also how the RDR export writes it. Leave its channels as they are.
+    from ..sollumz_properties import SollumzGame
+    if getattr(animation_obj, "sollum_game_type", None) == SollumzGame.RDR:
+        bone_locations_to_transform.pop(0, None)
+        bone_rotations_to_transform.pop(0, None)
+
     for bone_id, fcurves in bone_locations_to_transform.items():
         old_bone = old_bone_map.get(bone_id, None) if old_bone_map is not None else None
         new_bone = new_bone_map.get(bone_id, None) if new_bone_map is not None else None

@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Sollumz RDR animation helper: builds game-ready .ycd files from clip dictionary XML.
+    Built against CodeX's libraries but does NOT ship them: at run time it loads them from the
+    user's own CodeX install (passed with codex=<dir>). Targets .NET 10 like current CodeX 29.
+    Build:  dotnet build -c Release -o ..\..\rdr_data\ycd_helper  -p:CodeXFolder="<your CodeX folder>"
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <AssemblyName>sz_rdr_ycd</AssemblyName>
+    <RootNamespace>SollumzRdrYcd</RootNamespace>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <DebugType>none</DebugType>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <BaseIntermediateOutputPath>$(TEMP)\sz_rdr_ycd_obj\</BaseIntermediateOutputPath>
+    <CodeXFolder Condition="'$(CodeXFolder)' == ''">F:\Program Files\CodeX29</CodeXFolder>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="CodeX.Core">
+      <HintPath>$(CodeXFolder)\CodeX.Core.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="CodeX.Games.RDR2">
+      <HintPath>$(CodeXFolder)\CodeX.Games.RDR2.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>

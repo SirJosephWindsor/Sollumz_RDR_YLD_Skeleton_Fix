@@ -131,6 +131,15 @@ class AttributesList(ItemTypeList):
             super().__init__()
             self.value = TextProperty("Value", "")
 
+    class Int128Attribute(Attribute):
+        """RDR2 128-bit value (every game clip's "guid" property), as two signed 64-bit halves."""
+        type = "Int128"
+
+        def __init__(self):
+            super().__init__()
+            self.value_low = ValueProperty("ValueLow", 0)
+            self.value_high = ValueProperty("ValueHigh", 0)
+
     list_type = Attribute
     tag_name = "Attributes"
 
@@ -522,6 +531,15 @@ class RDRAttributesList(AttributesList):
             if name is not None:
                 name.tag = "NameHash"
         attributes = AttributesList.from_xml(element)
+        # RDR2 Vector3 attributes carry a fourth value (w, e.g. -1 on lookik tags); keep it.
+        typed = [item for item in element if item.find("Type") is not None
+                 and item.find("Type").get("value") in {c.type for c in vars(AttributesList).values()
+                                                         if isinstance(c, type) and hasattr(c, "type")
+                                                         and isinstance(getattr(c, "type"), str)}]
+        for item, attribute in zip(typed, attributes.value):
+            if attribute.type == "Vector3":
+                value = item.find("Value")
+                object.__setattr__(attribute, "value_w", float(value.get("w", 0.0)) if value is not None else 0.0)
         result = cls()
         result.value = attributes.value
         return result
@@ -530,7 +548,7 @@ class RDRAttributesList(AttributesList):
         element = super().to_xml()
         if element is None:
             return ET.Element(self.tag_name)
-        for item in element:
+        for item, attribute in zip(list(element), self.value):
             attribute_type = item.find("Type")
             item.set("type", attribute_type.get("value"))
             item.remove(attribute_type)
@@ -538,6 +556,9 @@ class RDRAttributesList(AttributesList):
             unknown = item.find("Unknown2C")
             if unknown is not None:
                 item.remove(unknown)
+            w = getattr(attribute, "value_w", None)
+            if attribute.type == "Vector3" and w:
+                item.find("Value").set("w", format(float(w), ".9g"))
         return element
 
 

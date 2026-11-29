@@ -27,6 +27,7 @@ ClipAttributeTypes = [
     ("Vector4", "Vector4", "Vector4", 4),
     ("String", "String", "String", 5),
     ("HashString", "HashString", "HashString", 6),
+    ("Int128", "Int128", "RDR2 128-bit value, written as 'low high' (two signed 64-bit numbers)", 7),
 ]
 
 
@@ -37,6 +38,8 @@ class ClipAttribute(bpy.types.PropertyGroup):
     value_int: bpy.props.IntProperty(name="Value", default=0)
     value_bool: bpy.props.BoolProperty(name="Value", default=False)
     value_vec3: bpy.props.FloatVectorProperty(name="Value", default=(0.0, 0.0, 0.0), size=3)
+    value_vec3_w: bpy.props.FloatProperty(name="W", default=0.0,
+                                          description="Fourth value RDR2 stores with Vector3 attributes")
     value_vec4: bpy.props.FloatVectorProperty(name="Value", default=(0.0, 0.0, 0.0, 0.0), size=4)
     value_string: bpy.props.StringProperty(name="Value", default="")  # used with String and HashString
 

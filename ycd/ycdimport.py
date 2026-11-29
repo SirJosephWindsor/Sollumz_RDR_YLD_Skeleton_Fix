@@ -10,10 +10,12 @@ from ..tools.animationhelper import (
     TrackFormatMap,
     get_canonical_track_data_path,
     get_action_duration_frames,
-    get_scene_fps
+    get_scene_fps,
+    action_fcurves,
 )
 from ..tools.utils import color_hash
 from .. import logger
+from . import rdr_tracks
 
 
 def create_anim_obj(sollum_type: SollumType, game: SollumzGame | None = None) -> bpy.types.Object:
@@ -123,12 +125,14 @@ def combine_sequences_and_build_action_data(animation: ycdxml.Animation) -> Acti
         unsupported = set()
         for index, bone_data in enumerate(animation.bone_ids):
             expected_format = TrackFormatMap.get(bone_data.track)
-            if expected_format != bone_data.format:
+            if expected_format != bone_data.format or rdr_tracks.uses_cached_quaternion2(animation, index):
+                # CachedQuaternion2 tracks are not plain rotations (their four values are not a
+                # unit quaternion); they are kept as they are instead of shown on the bone.
                 supported_tracks.discard(index)
                 unsupported.add((bone_data.track, bone_data.format))
         if unsupported:
-            logger.warning(f"Animation '{animation.hash}': skipping unsupported RDR track/TypeId pairs "
-                           f"{sorted(unsupported)}. Specialized motion is not imported.")
+            logger.info(f"Animation '{animation.hash}': RDR track/TypeId pairs {sorted(unsupported)} cannot be "
+                        f"shown in Blender; they are kept and written back on export.")
 
     for frame_id in range(0, animation.frame_count):
         sequence_index = int(frame_id / (sequence_frame_limit))
@@ -268,8 +272,37 @@ def animation_to_obj(animation: ycdxml.Animation) -> bpy.types.Object:
     action_data = combine_sequences_and_build_action_data(animation)
     animation_obj.animation_properties.action = action_data_to_action(animation.hash, action_data,
                                                                       animation.frame_count, animation.duration)
+    if isinstance(animation, ycdxml.RDRAnimation):
+        # Face controls and the other tracks an armature cannot show: kept, written back on export.
+        kept = rdr_tracks.capture(animation, _scene_bone_tags())
+        if kept:
+            animation_obj[rdr_tracks.KEPT_TRACKS_PROP] = kept
+            animation_obj[rdr_tracks.SUMMARY_PROP] = rdr_tracks.summary(kept)
+        rdr_tracks.remember_frames(animation_obj, animation.frame_count, animation.duration)
+        # The game plays the frames with straight-line blending between them.
+        for fcurve in action_fcurves(animation_obj.animation_properties.action):
+            count = len(fcurve.keyframe_points)
+            if count:
+                fcurve.keyframe_points.foreach_set("interpolation", [1] * count)   # LINEAR
+                fcurve.update()
 
     return animation_obj
+
+
+def _scene_bone_tags() -> set | None:
+    """RDR2 bone tags of every armature in the file (None when there is none)."""
+    tags = set()
+    found = False
+    for obj in bpy.data.objects:
+        if obj.type != "ARMATURE":
+            continue
+        found = True
+        for bone in obj.data.bones:
+            if "rdr2_bone_tag" in bone:
+                tags.add(int(bone["rdr2_bone_tag"]))
+            elif hasattr(bone, "bone_properties"):
+                tags.add(int(bone.bone_properties.tag))
+    return tags if found else None
 
 
 def clip_to_obj(
@@ -291,7 +324,7 @@ def clip_to_obj(
             for animation in part.clips:
                 animation_data = animations_map[animation.animation_hash]
                 animation_obj = animations_obj_map[animation.animation_hash]
-                duration_frames = get_action_duration_frames(animation_obj.animation_properties.action)
+                duration_frames = rdr_tracks.timing(animation_obj)[2]
                 link = clip_obj.clip_properties.animations.add()
                 link.animation = animation_obj
                 link.start_frame = animation.start_time / animation_data.duration * duration_frames
@@ -341,10 +374,13 @@ def clip_to_obj(
             attr.value_bool = xml_attr.value != 0
         elif attr.type == "Vector3":
             attr.value_vec3 = xml_attr.value
+            attr.value_vec3_w = getattr(xml_attr, "value_w", 0.0)
         elif attr.type == "Vector4":
             attr.value_vec4 = xml_attr.value
         elif attr.type == "String" or attr.type == "HashString":
             attr.value_string = xml_attr.value
+        elif attr.type == "Int128":
+            attr.value_string = f"{int(xml_attr.value_low)} {int(xml_attr.value_high)}"
 
     clip_obj.clip_properties.tags.clear()
     for tag in clip.tags:
@@ -356,6 +392,8 @@ def clip_to_obj(
         for attr in tag.attributes:
             clip_tag_attr = clip_tag.attributes.add()
             _init_attribute(clip_tag_attr, attr)
+        if isinstance(clip, ycdxml.RDRClip):
+            rdr_tracks.remember_signature(clip_tag, tag.unk_hash, True)
 
     clip_obj.clip_properties.properties.clear()
     for prop in clip.properties:
@@ -364,6 +402,8 @@ def clip_to_obj(
         for attr in prop.attributes:
             clip_prop_attr = clip_prop.attributes.add()
             _init_attribute(clip_prop_attr, attr)
+        if isinstance(clip, ycdxml.RDRClip):
+            rdr_tracks.remember_signature(clip_prop, prop.unk_hash, False)
 
     return clip_obj
 
@@ -407,6 +447,19 @@ def clip_dictionary_to_obj(clip_dictionary: ycdxml.ClipDictionary, name: str) ->
         clip_obj.sollum_game_type = game
 
     return clip_dict_obj
+
+
+def import_ycd_binary(filepath: str) -> bpy.types.Object | None:
+    """A game .ycd: converted to XML by the add-on's helper (with the game's compressed
+    channels decoded correctly), then imported like a .ycd.xml under the file's name."""
+    import tempfile
+    from . import rdr_ycd_build
+    name = os.path.basename(filepath)[:-4]
+    with tempfile.TemporaryDirectory(prefix="sz_ycd_") as folder:
+        xml_path = os.path.join(folder, name + ycdxml.YCD.file_extension)
+        if not rdr_ycd_build.to_xml(filepath, xml_path):
+            raise RuntimeError(f"Could not read the game animation file '{os.path.basename(filepath)}'.")
+        return import_ycd(xml_path)
 
 
 def import_ycd(filepath: str) -> bpy.types.Object:
