@@ -17,11 +17,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/SirJosephWindsor/Sollumz_RDR2_YLD_Skeleton_Fix/releases"><img src="https://img.shields.io/github/downloads/SirJosephWindsor/Sollumz_RDR2_YLD_Skeleton_Fix/total?style=for-the-badge&label=Downloads&color=2ea043" alt="Downloads"></a>
+  <a href="https://github.com/SirJosephWindsor/Sollumz_RDR_YLD_Skeleton_Fix/releases"><img src="https://img.shields.io/github/downloads/SirJosephWindsor/Sollumz_RDR_YLD_Skeleton_Fix/total?style=for-the-badge&label=Downloads&color=2ea043" alt="Downloads"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/SirJosephWindsor/Sollumz_RDR2_YLD_Skeleton_Fix/releases/latest"><b>⬇ Download</b></a> ·
+  <a href="https://github.com/SirJosephWindsor/Sollumz_RDR_YLD_Skeleton_Fix/releases/latest"><b>⬇ Download</b></a> ·
   <a href="#install"><b>Install</b></a> ·
   <a href="#automatic-updates"><b>Automatic updates</b></a> ·
   <a href="#features"><b>Features</b></a> ·
@@ -119,7 +119,7 @@ Everything new lives in one place. Press **N** in the 3D view, open **Sollumz To
 
 ## Install
 
-1. Download the `.zip` from the [latest release](https://github.com/SirJosephWindsor/Sollumz_RDR2_YLD_Skeleton_Fix/releases/latest). Don't unpack it.
+1. Download the `.zip` from the [latest release](https://github.com/SirJosephWindsor/Sollumz_RDR_YLD_Skeleton_Fix/releases/latest). Don't unpack it.
 2. In Blender: **Edit → Preferences → Get Extensions**.
 3. Click the **⌄** menu at the top right, then **Install from Disk**.
 4. Choose the `.zip`, then **restart Blender**.
@@ -135,7 +135,7 @@ Add this repository to Blender once, instead of installing the zip, and new rele
 3. Paste this address and tick **Check for Updates on Startup**:
 
    ```
-   https://raw.githubusercontent.com/SirJosephWindsor/Sollumz_RDR2_YLD_Skeleton_Fix/sirjoseph/.github/index.json
+   https://raw.githubusercontent.com/SirJosephWindsor/Sollumz_RDR_YLD_Skeleton_Fix/sirjoseph/.github/index.json
    ```
 
 4. Find **Sollumz RDR** in the list and click **Install**. From then on, updating is one click.
