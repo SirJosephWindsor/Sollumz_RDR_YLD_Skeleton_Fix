@@ -169,5 +169,10 @@ def navmesh_to_obj(navmesh, filepath):
 
 
 def import_ynv(filepath):
+    from ..cwxml.navmesh_rdr import RDRNavmesh
+    if RDRNavmesh.is_rdr_navmesh_file(filepath):
+        from .ynvimport_rdr import import_ynv_rdr
+        import_ynv_rdr(filepath)
+        return
     ynv_xml = YNV.from_xml_file(filepath)
     navmesh_to_obj(ynv_xml, filepath)

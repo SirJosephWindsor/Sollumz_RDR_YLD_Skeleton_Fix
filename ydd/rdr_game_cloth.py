@@ -45,7 +45,8 @@ def _index() -> dict:
 
 
 def available() -> bool:
-    return os.path.isfile(INDEX_FILE) and os.path.isfile(rdr_textures.HELPER_EXE)
+    from ..ydr.rdr_game_files import any_tool_installed
+    return os.path.isfile(INDEX_FILE) and any_tool_installed()
 
 
 def cache_dir() -> str:
@@ -113,25 +114,19 @@ def _cached_file(archive_path: str) -> str:
 
 
 def _fetch(archive_paths: Iterable[str]) -> None:
-    """Export the copies not cached yet through CodeX. Never raises."""
+    """Export the copies not cached yet through CodeX or OpenRDR2. Never raises."""
+    from ..ydr.rdr_game_files import ready_for_fetch, run_files, tool_label
+
     missing = [p for p in dict.fromkeys(archive_paths) if not os.path.isfile(_cached_file(p))]
     if not missing:
         return
-    args = rdr_textures.helper_args()
-    if args is None:
+    if not ready_for_fetch():
         logger.warning(f"{len(missing)} cloth file(s) could not be imported from the game.")
         return
     temp = tempfile.mkdtemp(prefix="sz_rdr_cloth_")
-    list_file = os.path.join(temp, "list.txt")
     try:
-        with open(list_file, "w", encoding="utf-8") as f:
-            f.write("\n".join(missing))
-        logger.info(f"Fetching {len(missing)} cloth file(s) from the game through CodeX...")
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        result = subprocess.run([rdr_textures.HELPER_EXE, "files", os.path.join(temp, "out"), list_file] + args,
-                                capture_output=True, text=True,
-                                timeout=600, creationflags=flags, env=rdr_textures.helper_env())
-        for line in (result.stdout or "").splitlines():
+        logger.info(f"Fetching {len(missing)} cloth file(s) from the game through {tool_label()}...")
+        for line in run_files(os.path.join(temp, "out"), missing).splitlines():
             if line.startswith("OK ") and "\t" in line:
                 path, written = line[3:].split("\t", 1)
                 dest = _cached_file(path)

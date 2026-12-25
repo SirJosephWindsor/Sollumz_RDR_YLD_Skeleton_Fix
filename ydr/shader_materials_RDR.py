@@ -435,6 +435,55 @@ def RDR_create_2lyr_shader(b: ShaderBuilder):
 
 
 
+def RDR_create_weapon_shader(b: ShaderBuilder):
+    """Preview of a clean gun: layer 0 only. Layer 1 is the rust and damage the game brings in
+    with wear, so the clothing two-layer preview shows every gun rusted over. The metal finish
+    and the wood tint are chosen while the game runs; this shows the model's own values."""
+    links = b.node_tree.links
+    textures = {}
+    for param in b.shader.parameters:
+        match param.type:
+            case ShaderParameterType.TEXTURE:
+                node = create_image_node(b.node_tree, param)
+                node.texture_properties.index = param.index
+                node.texture_properties.game_type = SollumzGame.RDR
+                textures[param.name] = node
+            case ShaderParameterType.UNKNOWN:
+                continue
+            case _:
+                create_parameter_node(b.node_tree, param)
+
+    diffuse = textures["lyr0diffusetex"]
+    color = diffuse.outputs["Color"]
+    palette = textures.get("albedopalettetex")
+    if palette is not None:
+        # wood is a grain mask in the green channel alone: its colours are a row of the palette
+        split = b.node_tree.nodes.new("ShaderNodeSeparateColor")
+        links.new(color, split.inputs["Color"])
+        grain = math_node(b, "POWER", split.outputs["Green"], 1 / 2.2, name="RDR Weapon Grain")   # as stored
+        other = math_node(b, "ADD", split.outputs["Red"], split.outputs["Blue"], name="RDR Weapon Red Blue")
+        # not exactly zero in every mask (compression), but far below the green
+        limit = math_node(b, "MULTIPLY_ADD", other, 2.0, 0.001, name="RDR Weapon Grain Limit")
+        is_grain = math_node(b, "GREATER_THAN", split.outputs["Green"], limit, name="RDR Weapon Is Grain")
+        row = next((float(p.x) for p in b.shader.parameters if p.name == "tintpaletteselector"), 0.0)
+        where = b.node_tree.nodes.new("ShaderNodeCombineXYZ")
+        links.new(grain, where.inputs["X"])
+        where.inputs["Y"].default_value = 1.0 - (row + 0.5) / 128.0
+        palette.extension = "EXTEND"
+        links.new(where.outputs[0], palette.inputs["Vector"])
+        mix = b.node_tree.nodes.new("ShaderNodeMixRGB")
+        mix.name = "RDR Weapon Tint"
+        links.new(is_grain, mix.inputs["Fac"])
+        links.new(color, mix.inputs["Color1"])
+        links.new(palette.outputs["Color"], mix.inputs["Color2"])
+        color = mix.outputs["Color"]
+    links.new(color, b.bsdf.inputs["Base Color"])
+
+    link_material_channels(b, textures["lyr0materialatex"].outputs["Color"])
+    link_normal(b, textures["lyr0normaltex"])
+    link_rdr_value_parameters(b)
+
+
 def RDR_create_terrain_shader(b: ShaderBuilder):
     shader = b.shader
     filename = b.filename

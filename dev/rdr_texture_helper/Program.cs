@@ -24,6 +24,11 @@
 //       copies of the same file from different packs never overwrite each other. <key> is
 //       the line's position in the list. Prints "OK <path>\t<written file>" / "FAIL ..." lines.
 //
+//   sz_rdr_textures serve - codex=<dir>
+//       Stays open so the archives are opened only once: reads "fetch<TAB>dir<TAB>list file" or
+//       "files<TAB>dir<TAB>list file" lines from stdin, answers each with its lines and then
+//       "@@END <code>". Prints "@@READY" once the game is open; ends when stdin closes.
+//
 // The game folder comes from game=<dir> when given (the add-on finds it), otherwise from
 // CodeX's own settings (RDR2.GameFolder in CodeX.Settings.ini).
 using System;
@@ -50,6 +55,7 @@ static class Program
     {
         var plain = args.Where(a => !a.StartsWith("codex=", StringComparison.OrdinalIgnoreCase)
                                  && !a.StartsWith("game=", StringComparison.OrdinalIgnoreCase)).ToArray();
+        Console.OutputEncoding = new System.Text.UTF8Encoding(false);
         GameFolderArg = args.Where(a => a.StartsWith("game=", StringComparison.OrdinalIgnoreCase))
                             .Select(a => a.Substring(5).Trim('"')).FirstOrDefault();
         CodeXFolder = args.Where(a => a.StartsWith("codex=", StringComparison.OrdinalIgnoreCase))
@@ -95,6 +101,34 @@ static class Program
     {
         var fm = OpenGame();
         if (fm == null) return 2;
+        return args[0].ToLowerInvariant() == "serve" ? Serve(fm, cwd) : Dispatch(fm, args, cwd);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int Serve(Rpf8FileManager fm, string cwd)
+    {
+        var input = new StreamReader(Console.OpenStandardInput(), new System.Text.UTF8Encoding(false));
+        Console.WriteLine("@@READY");
+        string line;
+        while ((line = input.ReadLine()) != null)
+        {
+            var args = line.TrimStart('\uFEFF').Split('\t');
+            if (args[0] == "quit") break;
+            int code;
+            try { code = Dispatch(fm, args, cwd); }
+            catch (Exception ex)
+            {
+                code = 2;
+                Console.WriteLine("ERROR " + ex.GetType().Name + ": " + ex.Message);
+            }
+            Console.WriteLine("@@END " + code);
+        }
+        return 0;
+    }
+
+    static int Dispatch(Rpf8FileManager fm, string[] args, string cwd)
+    {
+        if (args.Length < 2) { Console.WriteLine("ERROR unknown command"); return 1; }
         var mode = args[0].ToLowerInvariant();
         if (mode == "index") return Index(fm, Abs(args[1], cwd));
         if (mode == "scan" && args.Length >= 3) return Index(fm, Abs(args[2], cwd), new System.Text.RegularExpressions.Regex(args[1], System.Text.RegularExpressions.RegexOptions.IgnoreCase));
@@ -163,7 +197,7 @@ static class Program
         Directory.CreateDirectory(temp);
         try
         {
-            var found = AllFiles(fm).Where(f => wanted.Contains(f.Path)).ToList();
+            var found = Find(fm, wanted).ToList();
             foreach (var missing in wanted.Except(found.Select(f => f.Path), StringComparer.OrdinalIgnoreCase))
                 Console.WriteLine("FAIL " + missing + " not in the game archives");
             // Standard dictionaries first, "+hi" last: where both have a texture, the high
@@ -209,7 +243,7 @@ static class Program
         var lines = File.ReadAllLines(listFile).Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
         var key = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < lines.Count; i++) if (!key.ContainsKey(lines[i])) key[lines[i]] = i;
-        var found = AllFiles(fm).Where(f => key.ContainsKey(f.Path)).GroupBy(f => f.Path, StringComparer.OrdinalIgnoreCase)
+        var found = Find(fm, key.Keys).GroupBy(f => f.Path, StringComparer.OrdinalIgnoreCase)
                                 .Select(g => g.First()).ToList();
         foreach (var missing in key.Keys.Except(found.Select(f => f.Path), StringComparer.OrdinalIgnoreCase))
             Console.WriteLine("FAIL " + missing + "\tnot in the game archives");
@@ -274,6 +308,14 @@ static class Program
         }
         catch (Exception) { }
         return null;
+    }
+
+    static ILookup<string, GameArchiveFileInfo> ByPath;    // built once: listing every archive takes seconds
+
+    static IEnumerable<GameArchiveFileInfo> Find(Rpf8FileManager fm, IEnumerable<string> paths)
+    {
+        ByPath ??= AllFiles(fm).ToLookup(f => f.Path, StringComparer.OrdinalIgnoreCase);
+        return paths.SelectMany(p => ByPath[p]);
     }
 
     static IEnumerable<GameArchiveFileInfo> AllFiles(Rpf8FileManager fm)

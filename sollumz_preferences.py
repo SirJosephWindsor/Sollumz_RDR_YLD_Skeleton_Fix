@@ -64,6 +64,16 @@ class SollumzExportSettings(PropertyGroup):
         update=_save_preferences_on_update
     )
 
+    rdr_build_ynv: BoolProperty(
+        name="Build Game .ynv",
+        description=(
+            "Also write the RDR2 .ynv next to the exported .ynv.xml, through the Game Files Tool "
+            "(CodeX or OpenRDR2)"
+        ),
+        default=True,
+        update=_save_preferences_on_update
+    )
+
     rdr_build_ycd: BoolProperty(
         name="Build Game .ycd",
         description=(
@@ -332,6 +342,30 @@ class SollumzImportSettings(PropertyGroup):
         update=_save_preferences_on_update
     )
 
+    rdr_game_files_tool: EnumProperty(
+        name="Game Files Tool",
+        description="What reads the game's files for the automatic textures, cloth, micro-detail and animations",
+        items=[
+            ("AUTO", "Automatic", "CodeX when it is found, otherwise OpenRDR2"),
+            ("CODEX", "CodeX", "Always CodeX"),
+            ("OPENRDR2", "OpenRDR2", "Always OpenRDR2 (set its folder below)"),
+        ],
+        default="AUTO",
+        update=_save_preferences_on_update
+    )
+
+    rdr_openrdr2_folder: StringProperty(
+        name="OpenRDR2 Folder",
+        description=(
+            "Folder of your OpenRDR2 (the one with OpenRDR2.exe and openrdr2-cli.exe; for a source folder, "
+            "the folder itself works too). OpenRDR2 finds the game's files by the name lists set in "
+            "OpenRDR2 (File > Add name lists) and CodeX's name list when CodeX is installed"
+        ),
+        subtype="DIR_PATH",
+        default="",
+        update=_save_preferences_on_update
+    )
+
     rdr_codex_folder: StringProperty(
         name="CodeX Folder",
         description="Folder of your CodeX install (the one with CodeX.Games.RDR2.dll). Leave empty to find it automatically",
@@ -343,9 +377,9 @@ class SollumzImportSettings(PropertyGroup):
     rdr_game_folder: StringProperty(
         name="RDR2 Game Folder",
         description=(
-            "Your Red Dead Redemption 2 install (the folder with RDR2.exe), read through CodeX for the "
-            "textures and cloth. Leave empty to find it automatically: the folder CodeX saved, then "
-            "Steam, Rockstar Games Launcher and Epic Games installs"
+            "Your Red Dead Redemption 2 install (the folder with RDR2.exe), read through CodeX or OpenRDR2 "
+            "for the textures and cloth. Leave empty to find it automatically: the folder CodeX saved, the "
+            "one OpenRDR2 saved, then Steam, Rockstar Games Launcher and Epic Games installs"
         ),
         subtype="DIR_PATH",
         default="",
@@ -360,6 +394,17 @@ class SollumzImportSettings(PropertyGroup):
         ),
         subtype="DIR_PATH",
         default="",
+        update=_save_preferences_on_update
+    )
+
+    rdr_use_mod_textures: BoolProperty(
+        name="Use My Modded Textures",
+        description=(
+            "Off: Refresh Textures looks next to the .blend, in the shared texture folders and in the game. "
+            "On: it also looks in every folder under the .blend's folder, and your own textures found there "
+            "replace the copies fetched from the game"
+        ),
+        default=False,
         update=_save_preferences_on_update
     )
 
@@ -636,7 +681,7 @@ class SollumzAddonPreferences(AddonPreferences):
         items=items_from_enums(SollumzGame),
         name="Default game:",
         description="Sets the game with which Blender will start",
-        default=SollumzGame.GTA,
+        default=SollumzGame.RDR,
         update=_save_preferences_on_update
     )
 
@@ -883,9 +928,12 @@ class SollumzAddonPreferences(AddonPreferences):
         col.enabled = settings.rdr_auto_textures
         col.prop(settings, "rdr_tint_preview")
         col.prop(settings, "rdr_micro_detail")
+        col.prop(settings, "rdr_game_files_tool")
         col.prop(settings, "rdr_codex_folder")
+        col.prop(settings, "rdr_openrdr2_folder")
         col.prop(settings, "rdr_game_folder")
         col.prop(settings, "rdr_texture_cache")
+        box.prop(settings, "rdr_use_mod_textures")
 
         _section_header(box, "YTYP")
         box.prop(settings, "ytyp_mlo_instance_entities")
@@ -925,6 +973,9 @@ class SollumzAddonPreferences(AddonPreferences):
         col = box.column()
         col.enabled = settings.rdr_build_ycd
         col.prop(settings, "rdr_ycd_compress")
+
+        _section_header(box, "Navmesh (RDR2)")
+        box.prop(settings, "rdr_build_ynv")
 
         _section_header(box, "YMAP")
         box.prop(settings, "ymap_exclude_entities")

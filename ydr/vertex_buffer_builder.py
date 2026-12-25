@@ -32,6 +32,9 @@ from .cloth_diagnostics import (
 )
 
 from .. import logger
+
+# shaders whose second tangent was measured, against the game's files, to follow the second UV map
+SECOND_TANGENT_SHADERS = ("standard_weapon", "standard_2lyr")
 from .rdr_cloth_binding import (
     BINDING_ERROR_WARNING,
     CLOTH_BIND_ATTRS,
@@ -166,6 +169,14 @@ def rdr_stored_weights_state(mesh, mesh_obj, lod_level: str) -> str:
     stored_signature = mesh_obj.get(f"{STORED_WEIGHTS_SIGNATURE_PROP}_{lod_level}", None)
     if not stored_signature:
         return "legacy"
+    # Vertices added to or taken out of the cloth area: their imported blend data is wrong now.
+    attr = mesh.attributes.get(CLOTH_DRIVEN_ATTR)
+    if attr is not None and lod_level == "high":
+        imported = rdr_stored_non_bone_vertex_mask(mesh_obj, lod_level, len(mesh.vertices))
+        current = rdr_cloth_driven_vertex_mask(mesh, mesh_obj, lod_level)
+        none = np.zeros(len(mesh.vertices), dtype=bool)
+        if not np.array_equal(none if imported is None else imported, none if current is None else current):
+            return "edited"
     return "match" if vertex_weights_signature(mesh) == stored_signature else "edited"
 
 
@@ -483,7 +494,8 @@ class VertexBufferBuilder:
                     sign = np.where(mesh_attrs["Tangent"][:, 3:4] < 0, -1, 1)
                     values[:, :3] = np.cross(mesh_attrs["Normal"][:, :3], mesh_attrs["Tangent"][:, :3]) * sign
                     mesh_attrs["Binormal"] = values
-            mesh_attrs["Tangent1"] = stored_tangents.get("Tangent1", mesh_attrs["Tangent"].copy())
+            second = stored_tangents.get("Tangent1")
+            mesh_attrs["Tangent1"] = self._get_second_tangents(mesh_attrs["Tangent"]) if second is None else second
             mesh_attrs["Tangent2"] = stored_tangents.get("Tangent2", Vector((1, 0, 0, 0)))
 
         if self._has_weights:
@@ -1307,15 +1319,17 @@ class VertexBufferBuilder:
             return face_corner_arr[self._vert_to_first_loop]
         return face_corner_arr
 
-    def _compute_tangents_face_corner(self) -> NDArray[np.float32]:
-        """Tangents as Blender derives them from the UVs, on the face corner domain."""
+    def _compute_tangents_face_corner(self, uvmap_idx: int = 0) -> NDArray[np.float32]:
+        """Tangents as Blender derives them from one UV map, on the face corner domain."""
         mesh = self.mesh
         num_loops = len(mesh.loops)
 
         if not mesh.uv_layers:
             return np.zeros((num_loops, 4), dtype=np.float32)
 
-        mesh.calc_tangents()
+        # named, so that the active UV map does not decide (a missing map: Blender's active one)
+        name = get_uv_map_name(uvmap_idx)
+        mesh.calc_tangents(uvmap=name if name in mesh.uv_layers else "")
 
         tangents = np.empty(num_loops * 3, dtype=np.float32)
         bitangent_signs = np.empty(num_loops, dtype=np.float32)
@@ -1336,6 +1350,30 @@ class VertexBufferBuilder:
 
     def _get_tangents(self):
         return self._to_export_domain(self._compute_tangents_face_corner())
+
+    def _get_second_tangents(self, first: NDArray[np.float32]) -> NDArray[np.float32]:
+        """RDR2's second tangent follows the second UV map: weapons and two-layer props put their
+        wear and engraving layers there. Corners whose triangle has no area in it keep the first
+        tangent, as do meshes without one and every other shader."""
+        mesh = self.mesh
+        uv_layer = mesh.uv_layers.get(get_uv_map_name(1))
+        layered = any(m is not None and m.shader_properties.filename.startswith(SECOND_TANGENT_SHADERS)
+                      for m in (self.materials or mesh.materials))
+        if uv_layer is None or not layered or not mesh.loop_triangles:
+            return first.copy()
+        uvs = np.empty(len(mesh.loops) * 2, dtype=np.float32)
+        uv_layer.uv.foreach_get("vector", uvs)
+        corners = np.empty(len(mesh.loop_triangles) * 3, dtype=np.int32)
+        mesh.loop_triangles.foreach_get("loops", corners)
+        corners = corners.reshape((-1, 3))
+        a, b, c = (uvs.reshape((-1, 2))[corners[:, i]].astype(np.float64) for i in range(3))
+        area = np.abs((b - a)[:, 0] * (c - a)[:, 1] - (b - a)[:, 1] * (c - a)[:, 0])
+        usable = np.zeros(len(mesh.loops), dtype=bool)
+        usable[corners[area > 1e-9].ravel()] = True
+        if not usable.any():
+            return first.copy()
+        second = self._to_export_domain(self._compute_tangents_face_corner(1))
+        return np.where(self._to_export_domain(usable)[:, None], second, first)
 
     def _get_stored_tangents(self) -> dict[str, NDArray[np.float32]]:
         """Tangents captured from the source file at import, keyed by layer name.

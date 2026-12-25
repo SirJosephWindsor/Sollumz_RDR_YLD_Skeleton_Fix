@@ -891,6 +891,8 @@ def _create_rdr2_cloth_sim_mesh(drawable_obj: Object, cloth, armature_obj: Objec
     try:
         from ..ydr.rdr_cloth_sim_build import add_sim_vertex_groups
         add_sim_vertex_groups(sim_obj, controller._xml_element, armature_obj)
+        from ..ydr.rdr_cloth_values import ensure_point_values
+        ensure_point_values(sim_obj)          # pin radius, weight and inflation of every point
     except Exception as e:
         logger.warning(f"RDR2 cloth sim: could not add the pinning/skinning vertex groups to '{mesh_name}' ({e})")
 

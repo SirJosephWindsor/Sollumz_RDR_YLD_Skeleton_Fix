@@ -376,7 +376,9 @@ def _prepare_rdr2_cloth_sim_meshes(ydd_obj: bpy.types.Object):
     rebuilt, and for a rebuild put its pinned vertices first, so the item's cloth vertices are
     bound to the simulation exactly as the .yld will hold it (ydr/rdr_cloth_sim_build.py)."""
     from ..ydr import rdr_cloth_sim_build as build
+    from ..ydr.rdr_cloth_tools import apply_all_areas
 
+    apply_all_areas(ydd_obj)
     mode = getattr(get_export_settings(), "rdr_cloth_sim_mode", "AUTO")
     for sim_obj in _rdr2_cloth_sim_objects(ydd_obj):
         if sim_obj.type != "MESH":
@@ -467,6 +469,7 @@ def _export_rdr2_cloth_sim_meshes(ydd_obj: bpy.types.Object, ydd_filepath: str):
 
             # Find the matching cloth item in the yld
             target_controller = None
+            target_item = None
             clothes = root.find("Clothes")
             if clothes is None:
                 continue
@@ -474,6 +477,7 @@ def _export_rdr2_cloth_sim_meshes(ydd_obj: bpy.types.Object, ydd_filepath: str):
                 name_elem = item.find("Name")
                 if name_elem is not None and name_elem.text and name_elem.text.strip() == cloth_name:
                     target_controller = item.find("Controller")
+                    target_item = item
                     break
 
             if target_controller is None:
@@ -488,6 +492,7 @@ def _export_rdr2_cloth_sim_meshes(ydd_obj: bpy.types.Object, ydd_filepath: str):
                 continue
 
             from ..ydr import rdr_cloth_sim_build as build
+            from ..ydr import rdr_cloth_values as values
             action = sim_obj.get("_sz_sim_action", build.SAME)
             if action == "refuse":
                 continue
@@ -504,6 +509,8 @@ def _export_rdr2_cloth_sim_meshes(ydd_obj: bpy.types.Object, ydd_filepath: str):
                     points = recorded_morph_points(drawable_obj.name) if drawable_obj is not None else None
                     if points is not None:
                         write_morph_positions(target_controller, points)
+                values.write_point_values(target_controller, sim_obj)
+                values.write_capsules(target_item, sim_obj)
                 updated = True
                 continue
 
@@ -546,6 +553,9 @@ def _export_rdr2_cloth_sim_meshes(ydd_obj: bpy.types.Object, ydd_filepath: str):
 
             if action == build.SKIN and build.patch_skinning(target_controller, sim_obj):
                 logger.info(f"Cloth '{cloth_name}': wrote the simulation mesh's edited bone weights.")
+
+            values.write_point_values(target_controller, sim_obj)
+            values.write_capsules(target_item, sim_obj)
 
             print(f"[SollumzRDR2] Updated cloth sim '{cloth_name}' ({len(new_verts)} verts)")
             updated = True

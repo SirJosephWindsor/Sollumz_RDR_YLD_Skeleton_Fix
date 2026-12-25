@@ -42,6 +42,8 @@ class SollumType(str, Enum):
     NAVMESH_POLY_MESH = "sollumz_navmesh_mesh"
     NAVMESH_PORTAL = "sollumz_navmesh_portal"
     NAVMESH_POINT = "sollumz_navmesh_point"
+    NAVMESH_STITCH_MESH = "sollumz_navmesh_stitch_mesh"
+    NAVMESH_SPECIAL_LINK = "sollumz_navmesh_special_link"
 
     CLIP_DICTIONARY = "sollumz_clip_dictionary"
     CLIPS = "sollumz_clips"
@@ -178,7 +180,7 @@ class SollumzGame(str, Enum):
     RDR = "sollumz_rdr3"
 
 
-_import_export_current_game = SollumzGame.GTA
+_import_export_current_game = SollumzGame.RDR
 
 
 def import_export_current_game() -> SollumzGame:
@@ -288,6 +290,8 @@ SOLLUMZ_UI_NAMES = {
     SollumType.NAVMESH_POLY_MESH: "NavMesh Poly Mesh",
     SollumType.NAVMESH_PORTAL: "NavMesh Portal",
     SollumType.NAVMESH_POINT: "NavMesh Point",
+    SollumType.NAVMESH_STITCH_MESH: "NavMesh Stitch Polys",
+    SollumType.NAVMESH_SPECIAL_LINK: "NavMesh Special Link",
 
     SollumType.CLIP_DICTIONARY: "Clip Dictionary",
     SollumType.CLIPS: "Clips",

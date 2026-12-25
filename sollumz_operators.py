@@ -19,6 +19,7 @@ from .cwxml.ytyp import YTYP
 from .cwxml.ymap import YMAP
 from .ydr.ydrimport import import_ydr
 from .ydr.ydrexport import export_ydr
+from .ydr.rdr_hat_hair_ui import without_stand_ins
 from .ydd.yddimport import import_ydd
 from .ydd.yddexport import export_ydd
 from .yft.yftimport import import_yft
@@ -26,6 +27,7 @@ from .yft.yftexport import export_yft
 from .ybn.ybnimport import import_ybn
 from .ybn.ybnexport import export_ybn
 from .ynv.ynvimport import import_ynv
+from .ynv.ynvexport_rdr import export_ynv_rdr
 from .ycd.ycdimport import import_ycd, import_ycd_binary
 from .ycd.ycdexport import export_ycd
 from .ymap.ymapimport import import_ymap
@@ -189,7 +191,7 @@ class SOLLUMZ_OT_export_assets(bpy.types.Operator, TimedOperator):
     bl_label = "Export CodeWalker XML"
 
     filter_glob: bpy.props.StringProperty(
-        default=f"*{YDR.file_extension};*{YDD.file_extension};*{YFT.file_extension};*{YBN.file_extension};*{YCD.file_extension};*{YMAP.file_extension};",
+        default=f"*{YDR.file_extension};*{YDD.file_extension};*{YFT.file_extension};*{YBN.file_extension};*{YCD.file_extension};*{YMAP.file_extension};*{YNV.file_extension};",
         options={"HIDDEN", "SKIP_SAVE"},
         maxlen=255,
     )
@@ -218,6 +220,11 @@ class SOLLUMZ_OT_export_assets(bpy.types.Operator, TimedOperator):
             return {"RUNNING_MODAL"}
 
     def execute_timed(self, context: bpy.types.Context):
+        # the hat preview's stand-in bones are not part of any skeleton
+        with without_stand_ins(context.scene):
+            return self._export(context)
+
+    def _export(self, context: bpy.types.Context):
         with logger.use_operator_logger(self) as op_log:
             logger.info("Starting export...")
             objs = self.collect_objects(context)
@@ -256,6 +263,9 @@ class SOLLUMZ_OT_export_assets(bpy.types.Operator, TimedOperator):
                     elif obj.sollum_type == SollumType.YMAP:
                         filepath = self.get_filepath(obj, YMAP.file_extension)
                         success = export_ymap(obj, filepath)
+                    elif obj.sollum_type == SollumType.NAVMESH:
+                        filepath = self.get_filepath(obj, YNV.file_extension)
+                        success = export_ynv_rdr(obj, filepath)
                     else:
                         continue
 

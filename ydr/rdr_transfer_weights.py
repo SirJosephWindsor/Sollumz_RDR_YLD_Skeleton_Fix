@@ -119,6 +119,19 @@ def _copy_bones(source_arm, target_arm, names: list[str]):
         view_layer.objects.active = active
 
 
+def _limit_and_normalize(obj, most: int):
+    """Keep each vertex's strongest weights and make them add up to one. (Blender's own Limit
+    Total leaves the vertices as they are right after a weight transfer.)"""
+    for vertex in obj.data.vertices:
+        weights = sorted(((g.weight, g.group) for g in vertex.groups), reverse=True)
+        for _, group in weights[most:]:
+            obj.vertex_groups[group].remove([vertex.index])
+        total = sum(w for w, _ in weights[:most])
+        if total > 0:
+            for weight, group in weights[:most]:
+                obj.vertex_groups[group].add([vertex.index], weight / total, "REPLACE")
+
+
 def transfer_weights(source, target) -> dict:
     mesh = target.data
     if mesh.users > 1:
@@ -169,8 +182,7 @@ def transfer_weights(source, target) -> dict:
                                    selected_objects=[target], selected_editable_objects=[target]):
         if target.vertex_groups:
             bpy.ops.object.vertex_group_clean(group_select_mode="ALL", limit=0.0, keep_single=False)
-            bpy.ops.object.vertex_group_limit_total(group_select_mode="ALL", limit=MAX_BONES_PER_VERTEX)
-            bpy.ops.object.vertex_group_normalize_all(group_select_mode="ALL", lock_active=False)
+    _limit_and_normalize(target, MAX_BONES_PER_VERTEX)
     used = {g.group for v in mesh.vertices for g in v.groups if g.weight > 0.0}
     unused = [g.name for g in target.vertex_groups if g.index not in used]
     for name in unused:

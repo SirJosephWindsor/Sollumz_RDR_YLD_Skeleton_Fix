@@ -701,14 +701,6 @@ class SOLLUMZ_PT_BONE_TOOLS_PANEL(bpy.types.Panel):
                         icon="CONSTRAINT_BONE")
         layout.operator("sollumz.add_armature_modifier",
                         icon="MOD_ARMATURE")
-        row = layout.row(align=True)
-        row.operator("sollumz.rdr_transfer_weights",
-                     icon="MOD_VERTEX_WEIGHT").source_lod = "ACTIVE"
-        row.operator_menu_enum("sollumz.rdr_transfer_weights", "source_lod", text="From LOD", icon="MESH_DATA")
-        from .rdr_weapon_bones import shown, target_armature
-        arm = target_armature(context)
-        layout.operator("sollumz.rdr_weapon_placements", icon="HIDE_ON" if arm is not None and shown(arm) else "HIDE_OFF",
-                        text="Hide Weapon Placements" if arm is not None and shown(arm) else "Show Weapon Placements")
         layout.separator()
 
         layout.label(text="Apply Bone Properties", icon="MODIFIER_ON")

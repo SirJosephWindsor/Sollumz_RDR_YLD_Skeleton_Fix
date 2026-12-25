@@ -1,10 +1,14 @@
-// Game .ycd -> XML with the game's IncrementalFloat channels decoded correctly.
+// Game .ycd -> XML with the game's IncrementalFloat and IndirectQuantizeFloat channels right.
 //
 //   sz_rdr_ycd toxml <in.ycd> <out.ycd.xml> codex=<dir>
 //
 // CodeX reads the file and writes the XML, except for IncrementalFloat channels (45% of all
 // game channels): CodeX's reader assumes the wrong chunk size and step coding and returns
 // impossible values for a third of the game's rotations. They are decoded here instead.
+//
+// IndirectQuantizeFloat is a list of values and one index into it per frame. CodeX reads both
+// but writes only the list, which then reads as one value per frame, over and over. The values
+// are written out frame by frame here, so the XML carries the timing.
 //
 // IncrementalFloat layout (worked out from the game's files, 2026-11-27):
 //   header   int32 NumInts (channel size in 32-bit words, header included), int32 Counts,
@@ -23,7 +27,9 @@
 // the next chunk's stored start (median 1 quantum), and none of 16,000 channels decodes to an
 // impossible value (CodeX: 4,680 of 14,165 rotation channels).
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using CodeX.Games.RDR2.RSC8;
 
@@ -35,14 +41,23 @@ static class YcdRead
         var name = Path.GetFileName(src);
         var fm = new CodeX.Games.RDR2.RPF8.Rpf8FileManager(new CodeX.Games.RDR2.RDR2Game());
         var entry = fm.CreateFileEntry(name, name, ref data);
-        var pack = fm.LoadFilePack<CodeX.Games.RDR2.Files.YcdFile>(entry, data);
-        if (pack?.Clips == null)
+        var error = Write(fm.LoadFilePack<CodeX.Games.RDR2.Files.YcdFile>(entry, data), dst, out var fixedChannels);
+        if (error != null)
         {
-            Console.WriteLine("ERROR not a clip dictionary: " + src);
+            Console.WriteLine("ERROR " + error + ": " + src);
             return 2;
         }
-        int fixedChannels = 0;
+        Console.WriteLine($"OK {dst} incremental={fixedChannels}");
+        return 0;
+    }
+
+    // Decode the IncrementalFloat channels and write the XML. Returns what went wrong, or null.
+    public static string Write(CodeX.Games.RDR2.Files.YcdFile pack, string dst, out int fixedChannels)
+    {
+        fixedChannels = 0;
+        if (pack?.Clips == null) return "not a clip dictionary";
         var numIntsField = typeof(Rsc8AnimChannelIncrementalFloat).GetField("NumInts", BindingFlags.NonPublic | BindingFlags.Instance);
+        var expanded = new HashSet<Rsc8AnimChannelIndirectQuantizeFloat>();
         foreach (var ad in pack.Clips.AnimDicts.Items ?? Array.Empty<Rsc8AnimDictionary>())
         {
             if (ad == null) continue;
@@ -57,6 +72,13 @@ static class YcdRead
                         if (track?.Channels == null) continue;
                         foreach (var ch in track.Channels)
                         {
+                            if (ch is Rsc8AnimChannelIndirectQuantizeFloat ind)
+                            {
+                                var list = ind.Values;
+                                if (list is { Length: > 0 } && ind.Frames != null && expanded.Add(ind))
+                                    ind.Values = ind.Frames.Select(f => list[(int)(f % (uint)list.Length)]).ToArray();
+                                continue;
+                            }
                             if (ch is not Rsc8AnimChannelIncrementalFloat inc) continue;
                             var values = Decode(seq.Data, inc.DataOffset * 4, seq.FrameCount);
                             if (values == null) continue;
@@ -68,14 +90,9 @@ static class YcdRead
             }
         }
         var xml = CodeX.Core.Utilities.XmlMetaNodeWriter.GetXml("RDR2ClipDictionary", pack, Path.GetDirectoryName(Path.GetFullPath(dst)));
-        if (string.IsNullOrEmpty(xml))
-        {
-            Console.WriteLine("ERROR CodeX wrote no XML");
-            return 2;
-        }
+        if (string.IsNullOrEmpty(xml)) return "CodeX wrote no XML";
         File.WriteAllText(dst, xml);
-        Console.WriteLine($"OK {dst} incremental={fixedChannels}");
-        return 0;
+        return null;
     }
 
     static bool Bit(byte[] d, long i) => (i >> 3) < d.Length && ((d[i >> 3] >> (int)(i & 7)) & 1) != 0;

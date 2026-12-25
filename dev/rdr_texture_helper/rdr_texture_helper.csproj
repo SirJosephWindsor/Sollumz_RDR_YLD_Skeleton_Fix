@@ -3,11 +3,14 @@
   <!--
     Sollumz RDR texture helper. Built against CodeX's libraries but does NOT ship them:
     at run time it loads them from the user's own CodeX install (passed with codex=<dir>).
-    Build:  dotnet build -c Release -o ..\..\rdr_data\texture_helper  -p:CodeXFolder="<your CodeX folder>"
+    Two builds ship, one per .NET version CodeX has run on:
+      net8   dotnet build -c Release -o ..\..\rdr_data\texture_helper  -p:CodeXFolder="<a CodeX built on .NET 8>"
+      net10  dotnet build -c Release -o ..\..\rdr_data\texture_helper_net10  -p:TargetFramework=net10.0  -p:CodeXFolder="<CodeX 29>"
+    The add-on picks by the user's CodeX (rdr_textures.helper_exe).
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework Condition="'$(TargetFramework)' == ''">net8.0</TargetFramework>
     <Nullable>disable</Nullable>
     <AssemblyName>sz_rdr_textures</AssemblyName>
     <RootNamespace>SollumzRdrTextures</RootNamespace>

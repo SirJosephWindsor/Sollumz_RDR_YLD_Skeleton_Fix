@@ -63,6 +63,12 @@ def _ints(el) -> list[int]:
 
 def template_controller(sim_obj) -> Optional[ET.Element]:
     """The cloth item's Controller element from the yld it was imported from."""
+    item = template_item(sim_obj)
+    return item.find("Controller") if item is not None else None
+
+
+def template_item(sim_obj) -> Optional[ET.Element]:
+    """The cloth item's element from the yld it was imported from."""
     import os
 
     root = None
@@ -81,7 +87,7 @@ def template_controller(sim_obj) -> Optional[ET.Element]:
     name = sim_obj.get("sz_rdr_cloth_name")
     for item in root.find("Clothes").findall("Item"):
         if (item.findtext("Name") or "").strip() == name:
-            return item.find("Controller")
+            return item
     return None
 
 
@@ -399,6 +405,68 @@ def patch_skinning(ctrl: ET.Element, sim_obj) -> bool:
     return True
 
 
+def same_mesh(old: OldSim, positions: np.ndarray, tris: np.ndarray) -> Optional[np.ndarray]:
+    """For every vertex the original's vertex, when the mesh is the original's own (the same
+    triangles), moved or reordered. None when it is another mesh."""
+    n = len(positions)
+    if n != old.n or not n:
+        return None
+    real = {key for key in _tri_keys(old.tris) if len(set(key)) == 3}
+    nearest, identity = _nearest(positions, old.positions), np.arange(n)
+    unmoved = np.abs(positions - old.positions[nearest]).max() < 1e-4
+    for mapping in ((nearest, identity) if unmoved else (identity, nearest)):
+        if len(np.unique(mapping)) == n and _tri_keys(mapping[tris]) == real:
+            return mapping
+    return None
+
+
+def _share(a: int, b: int, pinned: int) -> float:
+    """How much of a spring's correction its first point takes (a pinned point takes none)."""
+    return 0.0 if a < pinned else 1.0 if b < pinned else 0.5
+
+
+def _write_spring(item: ET.Element, a: int, b: int, rest: float, share: float, other: dict):
+    """The game's files leave out zero values."""
+    _clear(item)
+    values = {"Unknown00": a, "Unknown02": b, "Unknown04": rest, "Unknown08": share, **other}
+    for tag, value in values.items():
+        if value:
+            _value_item(item, tag, value)
+
+
+def _keep_springs(v1: ET.Element, old: OldSim, mapping: np.ndarray, positions: np.ndarray, pinned: int,
+                  edges: set):
+    """The mesh is the original's: keep its own springs, the bending ones too, with the rest
+    lengths stretched as far as their points moved apart."""
+    new_of = np.empty(old.n, dtype=np.int64)
+    new_of[mapping] = np.arange(old.n)
+    have = set()
+    for name in ("Constraints", "Constraints2"):
+        springs = v1.find(name)
+        for item in list(springs) if springs is not None else []:
+            was_a, was_b = int(_num(item, "Unknown00")), int(_num(item, "Unknown02"))
+            a, b = int(new_of[was_a]), int(new_of[was_b])
+            rest = _num(item, "Unknown04")
+            if rest > 1e6:                              # the game's "does nothing", between pinned points
+                if a >= pinned or b >= pinned:
+                    springs.remove(item)
+                    continue
+            else:
+                before = float(np.sum((old.positions[was_a] - old.positions[was_b]) ** 2))
+                if before > 1e-12:
+                    rest *= float(np.sum((positions[a] - positions[b]) ** 2)) / before
+            other = {c.tag: float(c.get("value", 0)) for c in item
+                     if c.tag not in ("Unknown00", "Unknown02", "Unknown04", "Unknown08")}
+            _write_spring(item, a, b, rest, _share(a, b, pinned), other)
+            if name == "Constraints":
+                have.add((min(a, b), max(a, b)))
+    cons = v1.find("Constraints")
+    for a, b in sorted(edges - have):                   # edges that were between pinned points
+        if a >= pinned or b >= pinned:
+            _write_spring(ET.SubElement(cons, "Item"), a, b, float(np.sum((positions[a] - positions[b]) ** 2)),
+                          _share(a, b, pinned), {"Unknown10": 0.75})
+
+
 def rebuild_controller(ctrl: ET.Element, sim_obj) -> dict:
     """Rebuild everything in the cloth controller that depends on the simulation's vertices
     from the (already prepared) simulation mesh. Returns a summary."""
@@ -408,7 +476,11 @@ def rebuild_controller(ctrl: ET.Element, sim_obj) -> dict:
     n = len(positions)
     pinned = int(sim_obj.get("sz_cloth_pinned_count", 0))
     tris = mesh_triangles(sim_obj.data)
-    nearest = _nearest(positions, old.positions) if old.n else np.zeros(n, dtype=np.int64)
+    mapping = same_mesh(old, positions, tris)
+    if mapping is not None:
+        nearest = mapping                               # each point keeps its own data
+    else:
+        nearest = _nearest(positions, old.positions) if old.n else np.zeros(n, dtype=np.int64)
 
     v1 = ctrl.find("VerletCloth1")
     # pinned vertices first, how many
@@ -429,7 +501,7 @@ def rebuild_controller(ctrl: ET.Element, sim_obj) -> dict:
     cv = ctrl.find("Vertices")
     if cv is not None:
         _write_vertices(cv, positions, 0, 0, 6)
-    # springs: every edge but pinned-pinned
+    # springs: the original's on its own mesh, else one for every edge but pinned-pinned
     edges = np.empty(len(sim_obj.data.edges) * 2, dtype=np.int64)
     sim_obj.data.edges.foreach_get("vertices", edges)
     edges = {tuple(sorted(e)) for e in edges.reshape((-1, 2)).tolist()}
@@ -438,24 +510,19 @@ def rebuild_controller(ctrl: ET.Element, sim_obj) -> dict:
     cons = v1.find("Constraints")
     if cons is None:
         cons = ET.SubElement(v1, "Constraints")
-    _clear(cons)
-    springs = 0
-    for a, b in sorted(edges):
-        if a < pinned and b < pinned:
-            continue
-        item = ET.SubElement(cons, "Item")
-        if a:
-            _value_item(item, "Unknown00", a)
-        _value_item(item, "Unknown02", b)
-        _value_item(item, "Unknown04", round(float(np.sum((positions[a] - positions[b]) ** 2)), 6))
-        share = 0.0 if a < pinned else 1.0 if b < pinned else 0.5   # a < b: a pinned => b free
-        if share:
-            _value_item(item, "Unknown08", share)
-        _value_item(item, "Unknown10", 0.75)
-        springs += 1
     c2 = v1.find("Constraints2")
-    if c2 is not None:
-        _clear(c2)
+    if mapping is not None:
+        _keep_springs(v1, old, mapping, positions, pinned, edges)
+    else:
+        _clear(cons)
+        for a, b in sorted(edges):
+            if a < pinned and b < pinned:
+                continue
+            _write_spring(ET.SubElement(cons, "Item"), a, b,
+                          round(float(np.sum((positions[a] - positions[b]) ** 2)), 6),
+                          _share(a, b, pinned), {"Unknown10": 0.75})
+        if c2 is not None:
+            _clear(c2)
     # per-vertex bridge data from the nearest original vertex
     bsg = ctrl.find("BridgeSimGfx")
     if bsg is not None:
@@ -473,7 +540,8 @@ def rebuild_controller(ctrl: ET.Element, sim_obj) -> dict:
     # skinning
     tags, d0, w, idx = _skinning(sim_obj, positions, old, nearest, armature)
     _write_skinning(ctrl, tags, d0, w, idx, bsg.find("Unknown1A0") if bsg is not None else None)
-    return {"vertices": n, "pinned": pinned, "triangles": len(tris), "springs": springs, "bones": len(tags),
+    return {"vertices": n, "pinned": pinned, "triangles": len(tris), "springs": len(cons), "bones": len(tags),
+            "bending springs": len(c2) if c2 is not None else 0, "kept springs": mapping is not None,
             "original vertices": old.n}
 
 
@@ -520,6 +588,11 @@ def use_as_cloth_sim(new_obj, old_obj) -> dict:
         if prop in new_obj:
             del new_obj[prop]
     old_obj["sz_rdr_cloth_sim"] = False
+    from . import rdr_cloth_values                  # edited capsules stay with the item
+    for capsule in rdr_cloth_values.capsule_objects(old_obj):
+        capsule.sz_rdr_capsule.sim = new_obj
+    if rdr_cloth_values.LOADED in old_obj:
+        new_obj[rdr_cloth_values.LOADED] = old_obj[rdr_cloth_values.LOADED]
     if not old_obj.name.endswith("_old"):
         old_obj.name = old_obj.name + "_old"
     new_obj.display_type = "WIRE"

@@ -5,10 +5,13 @@ cache), and whatever is still missing is fetched from the game through CodeX
 (ydr/rdr_textures.py). Works on scenes made before automatic texture fetching existed.
 """
 
+import ctypes
 import os
+import sys
 from pathlib import Path
 
 import bpy
+from bpy.props import BoolProperty
 from bpy.types import Operator
 
 from .. import logger
@@ -71,15 +74,60 @@ def _material_drawables(materials) -> dict:
     return {m: list(dict.fromkeys(stored[m] + parents[m] + meshes[m])) for m in materials}
 
 
-def _find_file(texture: str) -> str:
+def _in_cache(path: str) -> bool:
+    cache = os.path.normcase(os.path.abspath(rdr_textures.cache_dir()))
+    return os.path.normcase(os.path.abspath(path)).startswith(cache + os.sep)
+
+
+def mod_textures(limit: int = 5000) -> dict:
+    """file name (lower case) -> path, of the .dds files in the folders under the .blend's folder
+    (the newest where a name is there twice). The texture cache is not one of them."""
+    found = {}
+    if not bpy.data.filepath:
+        return found
+    for number, (folder, folders, files) in enumerate(os.walk(os.path.dirname(bpy.data.filepath))):
+        if number >= limit:     # a .blend saved in a very big folder: do not walk a whole drive
+            logger.warning(f"Refresh Textures: stopped looking after {limit} folders under the .blend")
+            break
+        folders[:] = [f for f in folders if not f.startswith(".") and not _in_cache(os.path.join(folder, f, "x"))]
+        for file in files:
+            name = file.lower()
+            if not name.endswith(".dds"):
+                continue
+            path = os.path.join(folder, file)
+            if name not in found or os.path.getmtime(path) > os.path.getmtime(found[name]):
+                found[name] = path
+    return found
+
+
+def _find_file(texture: str, own: dict = None) -> str:
+    """own: mod_textures(), when the user wants those; they go before the game's copies."""
     from .ydrimport import lookup_texture_file
 
     blend_dir = Path(os.path.dirname(bpy.data.filepath)) if bpy.data.filepath else None
     found = lookup_texture_file(texture, blend_dir)
+    if found is not None and not (own and _in_cache(str(found))):
+        return str(found)
+    if own and f"{texture}.dds".lower() in own:
+        return own[f"{texture}.dds".lower()]
     if found is not None:
         return str(found)
     cached = os.path.join(rdr_textures.cache_dir(), f"{texture}.dds")
     return cached if os.path.isfile(cached) else ""
+
+
+def _use_own_textures(own: dict) -> list:
+    """Images that show a copy fetched from the game take the user's file of the same name."""
+    changed = []
+    for image in bpy.data.images:
+        if image.source != "FILE" or not image.filepath or image.library or image.packed_file is not None:
+            continue
+        path = bpy.path.abspath(image.filepath)
+        mine = own.get(os.path.basename(path).lower())
+        if mine and _in_cache(path):
+            _relink(image, mine)
+            changed.append(image)
+    return changed
 
 
 def _relink(image, path: str):
@@ -88,6 +136,107 @@ def _relink(image, path: str):
     image.filepath = path
     image.reload()
     image.colorspace_settings.name = colorspace
+
+
+def cached_textures() -> list:
+    """The textures the add-on put in the cache. Converted animations and cloth, and what the
+    Clothing Wizard made, live in other folders there and are not listed."""
+    cache = rdr_textures.cache_dir()
+    found = []
+    for folder in (cache, os.path.join(cache, "detail_atlas")):
+        if os.path.isdir(folder):
+            found += [os.path.normpath(e.path) for e in os.scandir(folder)
+                      if e.is_file() and e.name.lower().endswith(".dds")]
+    return found
+
+
+def _recycle(paths: list):
+    """To the Recycle Bin (Windows); elsewhere they are deleted."""
+    if sys.platform != "win32":
+        for path in paths:
+            os.remove(path)
+        return
+    from ctypes import wintypes
+
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", ctypes.c_void_p),
+                    ("pTo", ctypes.c_void_p), ("fFlags", wintypes.WORD), ("fAnyOperationsAborted", wintypes.BOOL),
+                    ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
+
+    names = ctypes.create_unicode_buffer("\0".join(paths) + "\0")   # the list ends with two nulls
+    op = SHFILEOPSTRUCTW()
+    op.wFunc = 3                        # FO_DELETE
+    op.pFrom = ctypes.addressof(names)
+    # ALLOWUNDO, NOCONFIRMATION, SILENT, NOERRORUI, and WANTNUKEWARNING so that Windows asks
+    # before deleting for good anything the Recycle Bin cannot take
+    op.fFlags = 0x40 | 0x10 | 0x4 | 0x400 | 0x4000
+    error = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+    if error or op.fAnyOperationsAborted:
+        raise OSError(f"Windows could not remove them (code {error})")
+
+
+class SOLLUMZ_OT_rdr_clear_texture_cache(Operator):
+    bl_idname = "sollumz.rdr_clear_texture_cache"
+    bl_label = "Clear Texture Cache"
+    bl_description = ("Remove every texture fetched from the game, to start again: they are moved to the "
+                      "Recycle Bin and can be fetched again")
+    bl_options = {"REGISTER"}
+
+    refetch: BoolProperty(
+        name="Fetch them again for this file", default=True,
+        description="Run Refresh Textures afterwards, so what this .blend uses comes back")
+
+    def invoke(self, context, event):
+        files = cached_textures()
+        if not files:
+            self.report({"INFO"}, "The texture cache is already empty")
+            return {"CANCELLED"}
+        self.summary = f"{len(files)} textures, {sum(os.path.getsize(f) for f in files) / 2 ** 20:.0f} MB, in"
+        self.folder = rdr_textures.cache_dir()
+        return context.window_manager.invoke_props_dialog(self, width=440, confirm_text="Clear")
+
+    def draw(self, context):
+        layout = self.layout
+        col = layout.column(align=True)
+        col.label(text=self.summary)
+        col.label(text=self.folder)
+        col.label(text="They are moved to the Recycle Bin." if sys.platform == "win32" else "They are deleted.")
+        if rdr_textures.available():
+            layout.prop(self, "refetch")
+        else:
+            layout.label(text="Fetching is not set up, so they cannot be fetched again.", icon="ERROR")
+
+    def execute(self, context):
+        files = cached_textures()
+        if not files:
+            self.report({"INFO"}, "The texture cache is already empty")
+            return {"CANCELLED"}
+        wanted = {os.path.normcase(f) for f in files}
+        images = [i for i in bpy.data.images if i.source == "FILE" and i.filepath and not i.library
+                  and os.path.normcase(os.path.abspath(bpy.path.abspath(i.filepath))) in wanted]
+        atlas = any(os.path.basename(os.path.dirname(bpy.path.abspath(i.filepath))) == "detail_atlas"
+                    for i in images)
+        try:
+            _recycle(files)
+        except OSError as e:
+            self.report({"ERROR"}, f"The texture cache was not cleared: {e}")
+            return {"CANCELLED"}
+
+        if self.refetch and rdr_textures.available():
+            if atlas:
+                from .rdr_ped_materials import atlas_available
+                atlas_available()
+            bpy.ops.sollumz.rdr_refresh_textures()
+        for image in images:
+            image.reload()      # show what is on disk now, not what was loaded before
+
+        missing = sum(1 for i in images if _image_missing(i))
+        text = f"Cleared {len(files)} cached textures"
+        if missing:
+            self.report({"WARNING"}, f"{text}; {missing} image(s) in this file are now missing")
+        else:
+            self.report({"INFO"}, text)
+        return {"FINISHED"}
 
 
 class SOLLUMZ_OT_rdr_refresh_textures(Operator):
@@ -103,6 +252,8 @@ class SOLLUMZ_OT_rdr_refresh_textures(Operator):
     def execute(self, context):
         materials = [m for m in bpy.data.materials if m.node_tree and not m.library]
         missing = {}     # texture name -> images
+        drawables = _material_drawables(materials)
+        users = {}       # texture name, lower case -> drawables that use it
         for m in materials:
             for n in m.node_tree.nodes:
                 if not isinstance(n, bpy.types.ShaderNodeTexImage) or not getattr(n, "is_sollumz", False):
@@ -112,8 +263,8 @@ class SOLLUMZ_OT_rdr_refresh_textures(Operator):
                 name = _texture_name(n)
                 if name and name.lower() not in rdr_textures._IGNORED:   # the game's "no texture" placeholder
                     missing.setdefault(name, set()).add(n.image)
+                    users.setdefault(name.lower(), []).extend(drawables[m])
 
-        drawables = _material_drawables(materials)
         all_drawables = sorted({d for names in drawables.values() for d in names})
 
         # palettes the tint previews will need
@@ -128,27 +279,32 @@ class SOLLUMZ_OT_rdr_refresh_textures(Operator):
                 albedos.add(_texture_name(diffuse))
         palettes |= rdr_tint.palettes_for_import(albedos, all_drawables)
 
+        from ..sollumz_preferences import get_import_settings
+        own = mod_textures() if get_import_settings().rdr_use_mod_textures else {}
+        swapped = _use_own_textures(own)
+
         wanted = set(missing) | palettes
-        to_fetch = [t for t in wanted if not _find_file(t)]
+        to_fetch = [t for t in wanted if not _find_file(t, own)]
         no_codex = False
         if to_fetch:
+            from .rdr_game_files import tool
             if not rdr_textures.available():
-                no_codex = "the texture helper is missing from the add-on"
-            elif rdr_textures.codex_folder() is None:
-                no_codex = "CodeX was not found: set the CodeX Folder"
+                no_codex = "neither CodeX nor OpenRDR2 is set up"
+            elif tool() is None:
+                no_codex = "CodeX or OpenRDR2 was not found: set the CodeX Folder or the OpenRDR2 Folder"
             elif rdr_textures.game_folder() is None:
                 no_codex = "the RDR2 game folder was not found: set the RDR2 Game Folder"
             else:
                 context.window.cursor_set("WAIT")
                 try:
-                    rdr_textures.fetch_missing_textures(to_fetch, all_drawables, lambda t: bool(_find_file(t)))
+                    rdr_textures.fetch_missing_textures(to_fetch, all_drawables, lambda t: bool(_find_file(t, own)), users)
                 finally:
                     context.window.cursor_set("DEFAULT")
 
         found = 0
-        refreshed_albedos = set()
+        refreshed_albedos = set(swapped)
         for texture, images in missing.items():
-            path = _find_file(texture)
+            path = _find_file(texture, own)
             if not path:
                 continue
             found += 1
@@ -159,7 +315,6 @@ class SOLLUMZ_OT_rdr_refresh_textures(Operator):
         # micro-detail on ped materials that do not have it yet (their _mb map may have
         # just been found, or the scene predates the preview)
         from . import rdr_ped_materials
-        from ..sollumz_preferences import get_import_settings
         if getattr(get_import_settings(), "rdr_micro_detail", True):
             for m in materials:
                 if not rdr_ped_materials.has_micro_detail(m):
@@ -212,8 +367,9 @@ class SOLLUMZ_OT_rdr_refresh_textures(Operator):
                     previews += rdr_tint.has_preview(m)
 
         still = len(missing) - found
+        mine = f"{len(swapped)} now use your own files"
         if not missing and not previews:
-            self.report({"INFO"}, "No missing textures")
+            self.report({"INFO"}, mine if swapped else "No missing textures")
         elif still and no_codex:
             self.report({"WARNING"}, f"Found {found} of {len(missing)} missing textures. {no_codex[0].upper()}"
                                      f"{no_codex[1:]} in the Sollumz import settings (RDR2 Textures)")
@@ -221,6 +377,6 @@ class SOLLUMZ_OT_rdr_refresh_textures(Operator):
             self.report({"WARNING"}, f"Found {found} of {len(missing)} missing textures "
                                      f"({still} are not in the game's ped textures)")
         else:
-            self.report({"INFO"}, f"Found {found} missing texture(s)" +
+            self.report({"INFO"}, f"Found {found} missing texture(s)" + (f", {mine}" if swapped else "") +
                         (f", {previews} tint preview(s) updated" if previews else ""))
         return {"FINISHED"}

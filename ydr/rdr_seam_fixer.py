@@ -417,8 +417,8 @@ class SOLLUMZ_PT_RDR_SEAM_FIXER_PANEL(Panel):
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_options = {"DEFAULT_CLOSED"}
-    bl_parent_id = "SOLLUMZ_PT_DRAWABLE_TOOL_PANEL"
-    bl_order = 4
+    bl_parent_id = "SOLLUMZ_PT_rdr_fork"
+    bl_order = 6
 
     def draw_header(self, context):
         self.layout.label(text="", icon="AUTOMERGE_ON")

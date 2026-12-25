@@ -1,4 +1,4 @@
-// sz_rdr_ycd - Sollumz RDR animation helper.
+// sz_rdr_ycd - Sollumz RDR helper for animations, navmeshes and loose files.
 //
 //   sz_rdr_ycd ycd <in.ycd.xml> <out.ycd> [raw] codex=<dir>
 //       Builds a game-ready clip dictionary from XML through the user's own CodeX
@@ -7,6 +7,16 @@
 //   sz_rdr_ycd toxml <in.ycd> <out.ycd.xml> codex=<dir>
 //       Game .ycd to XML like CodeX's own export, but with the IncrementalFloat channels
 //       decoded correctly (see YcdRead.cs): CodeX misreads a third of the game's rotations.
+//
+//   sz_rdr_ycd ynv <in.ynv.xml> <out.ynv> codex=<dir>
+//       Builds a navmesh from XML (see YnvBuild.cs).
+//
+//   sz_rdr_ycd grab <out dir> <list file> codex=<dir> game=<dir>
+//       Clip dictionaries from the game's archives to XML, one archive path per line of
+//       <list file> (see Grab.cs).
+//
+//   sz_rdr_ycd xml <out dir> <list file> codex=<dir>
+//       Loose game files to XML, one path per line of <list file> (see LooseXml.cs).
 //
 // Prints "OK ..." or "ERROR ..."; exit code 0 on success.
 using System;
@@ -20,19 +30,26 @@ using Console = System.Console;
 static class Program
 {
     static string CodeXFolder;
+    static string GameFolder;
 
     // Main must not mention a CodeX type: those resolve when a method is compiled, which
     // would be before the resolver pointing at the user's CodeX folder is installed.
     static int Main(string[] args)
     {
-        var plain = args.Where(a => !a.StartsWith("codex=", StringComparison.OrdinalIgnoreCase)).ToArray();
+        var plain = args.Where(a => !a.StartsWith("game=", StringComparison.OrdinalIgnoreCase)
+                                 && !a.StartsWith("codex=", StringComparison.OrdinalIgnoreCase)).ToArray();
         CodeXFolder = args.Where(a => a.StartsWith("codex=", StringComparison.OrdinalIgnoreCase))
                           .Select(a => a.Substring(6).Trim('"')).FirstOrDefault();
+        GameFolder = args.Where(a => a.StartsWith("game=", StringComparison.OrdinalIgnoreCase))
+                         .Select(a => a.Substring(5).Trim('"')).FirstOrDefault();
         var command = plain.Length > 0 ? plain[0].ToLowerInvariant() : "";
-        if (plain.Length < 3 || (command != "ycd" && command != "toxml") || string.IsNullOrEmpty(CodeXFolder))
+        if (plain.Length < 3 || (command != "ycd" && command != "toxml" && command != "ynv" && command != "xml" && command != "grab") || string.IsNullOrEmpty(CodeXFolder))
         {
             Console.WriteLine("usage: sz_rdr_ycd ycd <in.ycd.xml> <out.ycd> [raw] codex=<dir>");
             Console.WriteLine("       sz_rdr_ycd toxml <in.ycd> <out.ycd.xml> codex=<dir>");
+            Console.WriteLine("       sz_rdr_ycd ynv <in.ynv.xml> <out.ynv> codex=<dir>");
+            Console.WriteLine("       sz_rdr_ycd xml <out dir> <list file> codex=<dir>");
+            Console.WriteLine("       sz_rdr_ycd grab <out dir> <list file> codex=<dir> game=<dir>");
             return 1;
         }
         if (!File.Exists(Path.Combine(CodeXFolder, "CodeX.Games.RDR2.dll")))
@@ -69,6 +86,12 @@ static class Program
     {
         if (args[0].ToLowerInvariant() == "toxml")
             return YcdRead.Run(Abs(args[1], cwd), Abs(args[2], cwd));
+        if (args[0].ToLowerInvariant() == "ynv")
+            return YnvBuild.Run(Abs(args[1], cwd), Abs(args[2], cwd));
+        if (args[0].ToLowerInvariant() == "grab")
+            return Grab.Run(GameFolder, Abs(args[1], cwd), Abs(args[2], cwd));
+        if (args[0].ToLowerInvariant() == "xml")
+            return LooseXml.Run(Abs(args[1], cwd), Abs(args[2], cwd));
         bool raw = args.Length >= 4 && args[3].ToLowerInvariant() == "raw";
         return YcdBuild.Run(Abs(args[1], cwd), Abs(args[2], cwd), raw);
     }

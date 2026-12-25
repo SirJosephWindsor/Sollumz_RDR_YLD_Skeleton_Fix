@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    Sollumz RDR animation helper: builds game-ready .ycd files from clip dictionary XML.
+    Sollumz RDR helper: builds game-ready .ycd (clip dictionary) and .ynv (navmesh) files from XML.
     Built against CodeX's libraries but does NOT ship them: at run time it loads them from the
     user's own CodeX install (passed with codex=<dir>). Targets .NET 10 like current CodeX 29.
     Build:  dotnet build -c Release -o ..\..\rdr_data\ycd_helper  -p:CodeXFolder="<your CodeX folder>"

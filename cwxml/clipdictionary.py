@@ -498,10 +498,12 @@ class RDRChannelsList(ChannelsList):
         channels = ChannelsList.from_xml(element)
         for channel in channels.value:
             if channel.type == "IndirectQuantizeFloat" and not channel.frames:
-                # Stock CodeX XML omits frame indices and evaluates Values cyclically.
+                # Stock CodeX XML omits frame indices and evaluates Values cyclically. The add-on's
+                # helper writes one value per frame instead, which repeats values; a bare list does not.
                 channel.frames = list(range(len(channel.values)))
-                logger.warning("RDR IndirectQuantizeFloat has no Frames indices; using CodeX's cyclic Values "
-                               "fallback. Original sample timing cannot be reconstructed from this XML.")
+                if len(set(channel.values)) == len(channel.values):
+                    logger.warning("RDR IndirectQuantizeFloat has no Frames indices; using CodeX's cyclic Values "
+                                   "fallback. Original sample timing cannot be reconstructed from this XML.")
         result = cls()
         result.value = channels.value
         return result

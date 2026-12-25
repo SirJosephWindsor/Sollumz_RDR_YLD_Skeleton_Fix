@@ -1,18 +1,18 @@
-"""Fetch the textures of an RDR2 import straight from the game, through the user's CodeX.
+"""Fetch the textures of an RDR2 import straight from the game, through the user's CodeX or OpenRDR2.
 
 Sollumz looks for <texture>.dds next to the model and in the shared texture folders.
 Whatever is still missing is looked up in the bundled texture index (rdr_data/
 rdr_textures.json.xz, built by Sollumz Test Files/_harness/_build_rdr_data.py), which says
-which of the game's texture dictionaries (.ytd) holds each texture. The bundled helper
-(rdr_data/texture_helper/sz_rdr_textures.exe) then exports just those dictionaries - the
-"+hi" high resolution version when there is one - through the user's CodeX install into the
-texture cache folder, where the normal texture lookup finds them.
+which of the game's texture dictionaries (.ytd) holds each texture. Just those dictionaries -
+the "+hi" high resolution version when there is one - are then exported into the texture
+cache folder, where the normal texture lookup finds them: through the user's CodeX (the
+bundled helper rdr_data/texture_helper/sz_rdr_textures.exe) or OpenRDR2 (see rdr_game_files).
 
 Some pieces (generic heads, for one) only name placeholder textures in their shaders; the
 game assigns the real ones per outfit. For those the most common assignment in the game's
 outfit files is used, saved in the cache under the name the shader asks for.
 
-The game is only read, never written: the helper uses CodeX's read API only.
+The game is only read, never written.
 """
 
 import glob
@@ -31,10 +31,16 @@ from .. import logger
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rdr_data")
 INDEX_FILE = os.path.join(DATA_DIR, "rdr_textures.json.xz")
-HELPER_EXE = os.path.join(DATA_DIR, "texture_helper", "sz_rdr_textures.exe")
+WEAPON_INDEX_FILE = os.path.join(DATA_DIR, "rdr_weapon_textures.json.xz")     # the same for weapons.rpf
+HELPER_EXE = os.path.join(DATA_DIR, "texture_helper", "sz_rdr_textures.exe")          # CodeX on .NET 8
+HELPER_EXE_NET10 = os.path.join(DATA_DIR, "texture_helper_net10", "sz_rdr_textures.exe")  # CodeX on .NET 10
 
 # Shader texture suffix -> slot of the outfit assignment [albedo, normal, material].
 _SUFFIX_SLOT = {"ab": 0, "nm": 1, "ma": 2, "mb": 2, "m": 2}
+
+# The game's way of naming a ped texture, which its placeholder names follow too. Any other
+# name is the modder's own texture: it is never swapped for a game one.
+_GAME_NAME = re.compile(r"_c\d+_\d+[a-z]?_(ab|nm|ma|mb|m)$|^blank_", re.I)
 
 # Placeholder the game uses for unset texture slots.
 _IGNORED = {"givemechecker"}
@@ -50,8 +56,19 @@ def _index() -> dict:
     return data
 
 
+@lru_cache(maxsize=None)
+def _weapon_index() -> dict:
+    if not os.path.isfile(WEAPON_INDEX_FILE):
+        return {"ytds": [], "tex": {}, "hi_set": set()}
+    with lzma.open(WEAPON_INDEX_FILE, "rt", encoding="utf-8") as f:
+        data = json.load(f)
+    data["hi_set"] = set(data["hi"])
+    return data
+
+
 def available() -> bool:
-    return os.path.isfile(INDEX_FILE) and os.path.isfile(HELPER_EXE)
+    from .rdr_game_files import any_tool_installed
+    return os.path.isfile(INDEX_FILE) and any_tool_installed()
 
 
 def default_cache_dir() -> str:
@@ -210,6 +227,10 @@ def game_folder() -> Optional[str]:
     saved = _codex_saved_game_folder()
     if saved and _is_game_folder(saved):
         return saved
+    from .rdr_game_files import openrdr2_game_folder
+    saved = openrdr2_game_folder()
+    if saved:
+        return saved
     return _search_game_folder()
 
 
@@ -250,6 +271,14 @@ def _codex_dotnet_major(codex: Optional[str]) -> Optional[int]:
     return None
 
 
+def helper_exe() -> str:
+    """The build of the helper that matches the .NET the user's CodeX runs on."""
+    major = _codex_dotnet_major(codex_folder())
+    if major is not None and major >= 10 and os.path.isfile(HELPER_EXE_NET10):
+        return HELPER_EXE_NET10
+    return HELPER_EXE
+
+
 def helper_env() -> dict:
     """Environment to start the helper with.
 
@@ -274,6 +303,9 @@ def _ytds_for(texture: str) -> list[str]:
     index = _index()
     i = index["tex"].get(texture.lower())
     if i is None:
+        index = _weapon_index()
+        i = index["tex"].get(texture.lower())
+    if i is None:
         return []
     path = index["ytds"][i]
     return [path, path[:-4] + "+hi.ytd"] if i in index["hi_set"] else [path]
@@ -284,7 +316,7 @@ def _outfit_source(texture: str, drawable_names: Iterable[str]) -> Optional[str]
     names a placeholder."""
     base, _, suffix = texture.lower().rpartition("_")
     slot = _SUFFIX_SLOT.get(suffix)
-    if slot is None or not base:
+    if slot is None or not base or not _GAME_NAME.search(texture):
         return None
     outfits = _index()["outfit"]
     for name in drawable_names:
@@ -303,27 +335,13 @@ def fetch_ytd_textures(ytd_path: str, names: list[str]) -> int:
     """Export the named textures of one game texture dictionary into the cache (for
     textures outside the clothing index, e.g. the micro-detail atlas). Never raises."""
     try:
-        if not available():
-            return 0
-        args = helper_args()
-        if args is None:
+        from .rdr_game_files import ready_for_fetch, run_fetch
+
+        if not available() or not ready_for_fetch():
             return 0
         cache = cache_dir()
         os.makedirs(cache, exist_ok=True)
-        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
-            f.write(ytd_path + "\t" + ",".join(names))
-            list_file = f.name
-        try:
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            result = subprocess.run([HELPER_EXE, "fetch", cache, list_file] + args,
-                                    capture_output=True, text=True, timeout=_HELPER_TIMEOUT, creationflags=flags,
-                                    env=helper_env())
-        finally:
-            try:
-                os.remove(list_file)
-            except OSError:
-                pass
-        out = (result.stdout or "") + (result.stderr or "")
+        out = run_fetch(cache, [ytd_path + "\t" + ",".join(names)])
         for line in out.splitlines():
             if line.startswith(("ERROR", "FAIL")):
                 logger.warning(f"Texture fetch: {line}")
@@ -334,17 +352,21 @@ def fetch_ytd_textures(ytd_path: str, names: list[str]) -> int:
 
 
 def fetch_missing_textures(texture_names: Iterable[str], drawable_names: Iterable[str],
-                           is_available: Callable[[str], bool]) -> int:
-    """Extract the textures that cannot be found yet into the cache. Returns how many were
+                           is_available: Callable[[str], bool], users: Optional[dict] = None) -> int:
+    """users: texture name (lower case) -> the drawables that use it. A placeholder is only
+    filled from what the game gives those; with several models at once, drawable_names alone
+    would hand one model another's texture.
+
+    Extract the textures that cannot be found yet into the cache. Returns how many were
     added. Never raises: any problem is logged and the import goes on without them."""
     try:
-        return _fetch(texture_names, list(drawable_names), is_available)
+        return _fetch(texture_names, list(drawable_names), is_available, users)
     except Exception as e:
         logger.warning(f"Could not fetch textures from the game: {e}")
         return 0
 
 
-def _fetch(texture_names, drawable_names, is_available) -> int:
+def _fetch(texture_names, drawable_names, is_available, users=None) -> int:
     if not available():
         return 0
     wanted = sorted({t for t in texture_names if t and t.lower() not in _IGNORED})
@@ -359,7 +381,7 @@ def _fetch(texture_names, drawable_names, is_available) -> int:
     for texture in missing:
         found = _ytds_for(texture)
         if not found:
-            source = _outfit_source(texture, drawable_names)
+            source = _outfit_source(texture, drawable_names if users is None else users.get(texture.lower(), []))
             if source is not None:
                 aliases[texture] = source
                 found = _ytds_for(source)
@@ -375,36 +397,23 @@ def _fetch(texture_names, drawable_names, is_available) -> int:
             else:
                 ytds[ytd] = only
     if unknown:
-        logger.info(f"{len(unknown)} texture(s) are not in the game's ped texture index and were not "
+        logger.info(f"{len(unknown)} texture(s) are not in the game's ped or weapon texture index and were not "
                     f"fetched: {', '.join(unknown[:8])}{'...' if len(unknown) > 8 else ''}")
     if not ytds:
         return 0
 
-    args = helper_args()
-    if args is None:
+    from .rdr_game_files import ready_for_fetch, run_fetch, tool_label
+
+    if not ready_for_fetch():
         logger.warning(f"{len(missing)} texture(s) are missing and could not be fetched from the game.")
         return 0
 
     cache = cache_dir()
     os.makedirs(cache, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
-        f.write("\n".join(ytd if keep is None else ytd + "\t" + ",".join(sorted(keep))
-                             for ytd, keep in sorted(ytds.items())))
-        list_file = f.name
-    logger.info(f"Fetching {len(missing)} texture(s) from the game through CodeX ({len(ytds)} texture "
+    logger.info(f"Fetching {len(missing)} texture(s) from the game through {tool_label()} ({len(ytds)} texture "
                 f"dictionaries) into '{cache}'...")
-    try:
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        result = subprocess.run([HELPER_EXE, "fetch", cache, list_file] + args,
-                                capture_output=True, text=True, timeout=_HELPER_TIMEOUT, creationflags=flags,
-                                env=helper_env())
-    finally:
-        try:
-            os.remove(list_file)
-        except OSError:
-            pass
-
-    out = (result.stdout or "") + (result.stderr or "")
+    out = run_fetch(cache, [ytd if keep is None else ytd + "\t" + ",".join(sorted(keep))
+                            for ytd, keep in sorted(ytds.items())])
     written = {line.split()[1].lower() for line in out.splitlines() if line.startswith("OK ") and len(line.split()) > 1}
     for line in out.splitlines():
         if line.startswith("ERROR"):
@@ -447,7 +456,13 @@ def prefetch_for_import(filepath: str, drawables) -> None:
     drawables = list(drawables)
     texture_folder = Path(os.path.dirname(filepath), os.path.basename(filepath)[:-8])
     stem = os.path.basename(filepath).split(".")[0]
-    names = [stem] + [str(getattr(d, "name", "") or "").split(".")[0] for d in drawables]
+    names = [stem]
+    users: dict[str, list[str]] = {}
+    for d in drawables:
+        name = str(getattr(d, "name", "") or "").split(".")[0]
+        names.append(name)
+        for texture in drawable_texture_names([d]):
+            users.setdefault(texture.lower(), []).extend((name, stem))
     textures = drawable_texture_names(drawables)
     if getattr(get_import_settings(), "rdr_tint_preview", True):
         from .rdr_tint import palettes_for_import
@@ -455,4 +470,5 @@ def prefetch_for_import(filepath: str, drawables) -> None:
     fetch_missing_textures(
         textures, names,
         lambda t: lookup_texture_file(t, texture_folder) is not None,
+        users,
     )

@@ -623,10 +623,10 @@ class RDR2VerletClothMesh:
                 v0_e = children.get("Unknown00")
                 v1_e = children.get("Unknown02")
                 rl_e = children.get("Unknown04")
-                if v0_e is None or v1_e is None or rl_e is None:
+                if rl_e is None:
                     continue
-                v0 = int(v0_e.get("value"))
-                v1 = int(v1_e.get("value"))
+                v0 = int(v0_e.get("value")) if v0_e is not None else 0      # zeros are left out
+                v1 = int(v1_e.get("value")) if v1_e is not None else 0
                 od = orig_dist(v0, v1)
                 nd = new_dist(v0, v1)
                 if od > 0.0001 and nd > 0.0001:

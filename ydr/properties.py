@@ -239,6 +239,9 @@ BoneFlagEnumItems = (
 )
 
 
+_BONE_NAME_OF_PROPERTIES: dict[int, str] = {}
+
+
 class BoneProperties(bpy.types.PropertyGroup):
     @staticmethod
     def calc_tag_hash(bone_name: str) -> int:
@@ -260,11 +263,22 @@ class BoneProperties(bpy.types.PropertyGroup):
         if armature is None or not isinstance(armature, bpy.types.Armature):
             return None
 
-        # no direct way to access the Bone from a PropertyGroup so iterate the armature bones until we find ourselves
-        for bone in armature.bones:
-            if bone.bone_properties == self:
+        # No direct way to get the Bone from a PropertyGroup, so the bones have to be searched. Every
+        # tag read comes through here (export reads them by the hundred thousand), so what a search
+        # passes is remembered, and checked again before it is trusted.
+        bones = armature.bones
+        name = _BONE_NAME_OF_PROPERTIES.get(self.as_pointer())
+        if name is not None:
+            bone = bones.get(name)
+            if bone is not None and bone.bone_properties == self:
                 return bone
-        return None
+        found = None
+        for bone in bones:
+            properties = bone.bone_properties
+            _BONE_NAME_OF_PROPERTIES[properties.as_pointer()] = bone.name
+            if found is None and properties == self:
+                found = bone
+        return found
 
     def calc_tag(self) -> Optional[int]:
         bone = self.get_bone()
@@ -739,7 +753,16 @@ def load_shader_presets():
 
 def get_texture_name(self):
     if self.image:
-        return os.path.splitext(basename(self.image.filepath))[0]
+        name = os.path.splitext(basename(self.image.filepath))[0]
+        # The outfit loader (ydd/rdr_outfit.py) shows an outfit's texture on the node; the
+        # drawable's file keeps naming its own, so that is what export writes.
+        if self.get("sz_outfit_image") == name:
+            return self.get("sz_outfit_original", name)
+        if not name and self.texture_properties.embedded:
+            # no file for it was found at import: the image still carries the texture's name
+            head, _, tail = self.image.name.rpartition(".")
+            return head if head and (tail.isdigit() or tail.lower() == "dds") else self.image.name
+        return name
     return ""
 
 

@@ -548,11 +548,6 @@ class SOLLUMZ_PT_ANIMATIONS_TOOL_PANEL(bpy.types.Panel):
             layout.operator(
                 ycd_ops.SOLLUMZ_OT_create_clip_dictionary.bl_idname)
 
-        active = context.active_object
-        if active is not None and active.type == "ARMATURE":
-            layout.separator()
-            layout.operator("sollumz.rdr_retarget", icon="ARMATURE_DATA")
-
 
 class ClipTagsOnTimelineDrawHandler:
     """Manages drawing the tag markers for the selected clip on the timeline.

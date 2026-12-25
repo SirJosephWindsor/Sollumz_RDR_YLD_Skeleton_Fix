@@ -184,9 +184,12 @@ class SOLLUMZ_PT_import_ydd(bpy.types.Panel, SollumzImportSettingsPanel):
         col.enabled = settings.rdr_auto_textures
         col.prop(settings, "rdr_tint_preview")
         col.prop(settings, "rdr_micro_detail")
+        col.prop(settings, "rdr_game_files_tool")
         col.prop(settings, "rdr_codex_folder")
+        col.prop(settings, "rdr_openrdr2_folder")
         col.prop(settings, "rdr_game_folder")
         col.prop(settings, "rdr_texture_cache")
+        layout.prop(settings, "rdr_use_mod_textures")
 
 
 class SOLLUMZ_PT_import_ymap(bpy.types.Panel, SollumzImportSettingsPanel):
@@ -258,6 +261,14 @@ class SOLLUMZ_PT_export_ycd(bpy.types.Panel, SollumzExportSettingsPanel):
         col = layout.column()
         col.enabled = settings.rdr_build_ycd
         col.prop(settings, "rdr_ycd_compress")
+
+
+class SOLLUMZ_PT_export_ynv(bpy.types.Panel, SollumzExportSettingsPanel):
+    bl_label = "Navmesh (RDR2)"
+    bl_order = 7
+
+    def draw_settings(self, layout: bpy.types.UILayout, settings: SollumzExportSettings):
+        layout.prop(settings, "rdr_build_ynv")
 
 
 class SOLLUMZ_PT_export_ymap(bpy.types.Panel, SollumzExportSettingsPanel):
