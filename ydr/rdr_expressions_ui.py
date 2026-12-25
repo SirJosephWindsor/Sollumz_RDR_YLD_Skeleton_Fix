@@ -3,7 +3,11 @@ armature, applied live to its pose (see rdr_expressions for how the game's progr
 
 The sliders are stored on the armature object (sz_rdr_expr). With Live Preview on, every change
 runs the programs and poses the bones they move, as offsets from the rest pose; bones that stop
-moving go back to rest. Exports use the rest pose, so nothing here changes an exported file.
+moving go back to rest. Exports use the rest pose, so the sliders change no exported file; Bake
+Into Mesh is what puts the face and body shape into the meshes.
+
+A ped is often several skeletons, one per piece. With All Parts on, the pieces standing in the same
+spot share one set of slider values, as they do in the game.
 The values go to and from a YMT outfit's <expressions> block (ids and values as the game stores
 them).
 """
@@ -14,11 +18,15 @@ import re
 import time
 
 import bpy
+import numpy as np
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
 from bpy.types import Operator, Panel, PropertyGroup, UIList
+from bpy.app.handlers import persistent
 from mathutils import Euler, Matrix, Vector
 from typing import Optional
+from xml.etree import ElementTree
 
+from ..sollumz_properties import LODLevel
 from . import rdr_expressions as rx
 
 _SUSPENDED = False
@@ -80,10 +88,16 @@ def values_of(settings) -> dict:
     return {v.slider_id: v.value for v in settings.values if abs(v.value) > 1e-6}
 
 
-def apply(arm) -> int:
-    """Pose the armature from its sliders. Returns how many bones are moved."""
+def _offsets_of(settings) -> dict:
+    return rx.offsets(settings.expression_set, values_of(settings)) if settings.live else {}
+
+
+def apply(arm, offs: Optional[dict] = None) -> int:
+    """Pose the armature from its sliders. Returns how many bones are moved. offs: what
+    _offsets_of would give, when the caller has it already."""
     settings = arm.sz_rdr_expr
-    offs = rx.offsets(settings.expression_set, values_of(settings)) if settings.live else {}
+    if offs is None:
+        offs = _offsets_of(settings)
     by_tag = _bones_by_tag(arm)
     moved = []
     for tag, channels in offs.items():
@@ -124,23 +138,31 @@ def _on_value(self, context):
         return
     arm = self.id_data
     if isinstance(arm, bpy.types.Object) and arm.type == "ARMATURE":
-        apply(arm)
+        offs = _offsets_of(arm.sz_rdr_expr)
+        apply(arm, offs)
         record(arm)
+        share(arm, offs)
         if arm.sz_rdr_expr.highlight:
             highlight(arm)
 
 
 def _on_live(self, context):
+    if _SUSPENDED:
+        return
     arm = _owner(self)
     if arm is not None:
         apply(arm)
+        share(arm)
 
 
 def _on_set(self, context):
+    if _SUSPENDED:
+        return
     arm = _owner(self)
     if arm is not None:
         fill(arm)
         apply(arm)
+        share(arm)
 
 
 def _on_active(self, context):
@@ -206,6 +228,100 @@ def fill(arm):
     settings.active = min(settings.active, max(len(settings.values) - 1, 0))
 
 
+# ---- all parts of the ped ---------------------------------------------------------------
+
+_PROGRAM_BONES: dict = {}
+
+
+def sharing() -> bool:
+    return getattr(bpy.context.scene, "sz_rdr_expr_all", False)
+
+
+def parts(arm) -> list:
+    """arm and, with All Parts on, the ped's other skeletons the sliders can move (the same ones
+    the animation player poses together: they deform a mesh and stand in the same spot)."""
+    if not sharing():
+        return [arm]
+    from ..ycd import rdr_player      # it imports this module, so not at the top
+    name = arm.sz_rdr_expr.expression_set
+    wanted = _PROGRAM_BONES.get(name)
+    if wanted is None:
+        wanted = _PROGRAM_BONES[name] = _program_bones(name)
+    return [a for a in rdr_player.members(bpy.context, arm) if a == arm or not wanted.isdisjoint(_bones_by_tag(a))]
+
+
+def _copy_settings(source, arm):
+    """Give arm the sliders of source (RDRExpressionSettings)."""
+    global _SUSPENDED
+    settings = arm.sz_rdr_expr
+    before = _SUSPENDED
+    _SUSPENDED = True
+    try:
+        if len(settings.values) != len(source.values) or settings.expression_set != source.expression_set:
+            settings.expression_set = source.expression_set
+            fill(arm)
+            _SUSPENDED = True
+        wanted = {v.slider_id: v.value for v in source.values}
+        for v in settings.values:
+            value = wanted.get(v.slider_id, 0.0)
+            if v.value != value:
+                v.value = value
+        for name in ("extra", "baked", "live", "ymt_path", "target_path"):
+            if getattr(settings, name) != getattr(source, name):
+                setattr(settings, name, getattr(source, name))
+        for name in ("ymt_outfit", "target_outfit"):
+            if source.ymt_path or source.target_path:
+                try:
+                    setattr(settings, name, getattr(source, name))
+                except TypeError:
+                    pass
+    finally:
+        _SUSPENDED = before
+
+
+def share(arm, offs: Optional[dict] = None):
+    """Give the ped's other parts the sliders of arm and pose them."""
+    others = [a for a in parts(arm) if a != arm]
+    if not others or not len(arm.sz_rdr_expr.values):
+        return
+    if offs is None:
+        offs = _offsets_of(arm.sz_rdr_expr)
+    for other in others:
+        _copy_settings(arm.sz_rdr_expr, other)
+        apply(other, offs)
+
+
+def _share_with_new():
+    """Parts imported after the sliders were set up get them too."""
+    scene = bpy.context.scene
+    if scene is None or not getattr(scene, "sz_rdr_expr_all", False) or not rx.available():
+        return None
+    armatures = [o for o in scene.objects if o.type == "ARMATURE"]
+    for arm in armatures:
+        if len(arm.sz_rdr_expr.values) and any(not len(a.sz_rdr_expr.values) for a in parts(arm)):
+            share(arm)
+    return None
+
+
+_ARMATURE_COUNT = [0]
+
+
+@persistent
+def _on_scene_change(scene, depsgraph=None):
+    count = len(bpy.data.armatures)
+    if count != _ARMATURE_COUNT[0]:
+        grew = count > _ARMATURE_COUNT[0]
+        _ARMATURE_COUNT[0] = count
+        if grew and not bpy.app.timers.is_registered(_share_with_new):
+            bpy.app.timers.register(_share_with_new, first_interval=0.3)
+
+
+def _on_all_parts(self, context):
+    arm = target_armature(context)
+    if self.sz_rdr_expr_all and arm is not None and len(arm.sz_rdr_expr.values):
+        share(arm)
+
+
 # ---- history (Undo / Redo) --------------------------------------------------------------
 # Blender's own Ctrl+Z also undoes slider edits; this history covers only the sliders, so stepping
 # back does not undo anything else done in between. One drag is one step.
@@ -215,15 +331,21 @@ _MERGE_SECONDS = 0.7
 _HISTORY_SIZE = 100
 
 
+def _forget_history(arm):
+    _HISTORY.pop(arm.name_full, None)
+    _HISTORY.pop("*all parts*", None)
+
+
 def snapshot(settings) -> tuple:
     return (tuple(sorted((v.slider_id, round(v.value, 6)) for v in settings.values if abs(v.value) > 1e-6)),
             settings.extra or "{}", settings.ymt_outfit if settings.ymt_path else "")
 
 
 def history(arm) -> dict:
-    h = _HISTORY.get(arm.name_full)
+    key = "*all parts*" if sharing() else arm.name_full
+    h = _HISTORY.get(key)
     if h is None:
-        h = _HISTORY[arm.name_full] = {"undo": [], "redo": [], "cur": snapshot(arm.sz_rdr_expr), "t": 0.0}
+        h = _HISTORY[key] = {"undo": [], "redo": [], "cur": snapshot(arm.sz_rdr_expr), "t": 0.0}
     return h
 
 
@@ -266,7 +388,9 @@ def set_values(arm, values: dict, extra: str = "{}", outfit: str = ""):
                 pass
     finally:
         _SUSPENDED = False
-    apply(arm)
+    offs = _offsets_of(settings)
+    apply(arm, offs)
+    share(arm, offs)
     if settings.highlight:
         highlight(arm)
 
@@ -284,6 +408,175 @@ def _step_history(arm, back: bool) -> bool:
     return True
 
 
+# ---- baking into the mesh ---------------------------------------------------------------
+# Exports write the mesh with the skeleton at rest, so the sliders never reach an exported file.
+# Baking moves the vertices themselves; the bones stay where they are. Hat sliders are not baked:
+# they place a hat on the ped, they do not shape it.
+
+_BAKED = "sz_expr_bake_offset"    # point attribute: how far baking moved each vertex
+_BAKE_GROUPS = ("face", "body")
+
+
+def deformed_meshes(arm) -> list:
+    """(object, mesh) for every mesh the armature deforms, the other detail levels included."""
+    out, seen = [], set()
+    for obj in bpy.context.view_layer.objects:
+        if obj.type != "MESH" or not any(m.type == "ARMATURE" and m.object == arm for m in obj.modifiers):
+            continue
+        meshes = [obj.data]
+        lods = getattr(obj, "sz_lods", None)
+        if lods is not None:
+            meshes += [lods.get_lod(level).mesh for level in LODLevel]
+        for mesh in meshes:
+            if mesh is not None and mesh not in seen:
+                seen.add(mesh)
+                out.append((obj, mesh))
+    return out
+
+
+def baked_meshes(arm) -> list:
+    return [mesh for _, mesh in deformed_meshes(arm) if _BAKED in mesh.attributes]
+
+
+def _coords(data) -> np.ndarray:
+    co = np.empty(len(data) * 3, dtype=np.float32)
+    data.foreach_get("co", co)
+    return co
+
+
+def _shift(mesh, delta: np.ndarray):
+    """Move every vertex (in the shape keys too) by delta."""
+    blocks = [k.data for k in mesh.shape_keys.key_blocks] if mesh.shape_keys else []
+    for data in [mesh.vertices, *blocks]:
+        data.foreach_set("co", _coords(data) + delta)
+    mesh.update()
+
+
+def _stand_in(context, arm, obj, mesh):
+    """A temporary object wearing mesh (one of obj's detail levels) on the armature, so hidden
+    objects and other levels can be asked where the pose puts their vertices."""
+    tmp = bpy.data.objects.new("sz_expr_bake_tmp", mesh)
+    context.scene.collection.objects.link(tmp)
+    tmp.matrix_world = obj.matrix_world.copy()
+    modifier = tmp.modifiers.new("Armature", "ARMATURE")
+    modifier.object = arm
+    source = next(m for m in obj.modifiers if m.type == "ARMATURE" and m.object == arm)
+    modifier.use_deform_preserve_volume = source.use_deform_preserve_volume
+    return tmp
+
+
+def bake(context, arm) -> int:
+    """Move the meshes of every part into the shape the face and body sliders give. Returns how
+    many meshes changed."""
+    settings = arm.sz_rdr_expr
+    groups = {v.slider_id: v.group for v in settings.values}
+    values = {k: v for k, v in values_of(settings).items() if groups.get(k) in _BAKE_GROUPS}
+    offs = rx.offsets(settings.expression_set, values)
+    arms = parts(arm)
+
+    # only the sliders may move anything: no animation, no game fit, whatever the preview shows
+    held, jobs, seen = [], [], set()
+    for a in arms:
+        anim = a.animation_data
+        held.append((a, anim, (anim.action, getattr(anim, "action_slot", None), anim.use_nla) if anim else None,
+                     {pb.name: pb.matrix_basis.copy() for pb in a.pose.bones}, a.data.pose_position))
+        for obj, mesh in deformed_meshes(a):
+            if mesh not in seen:
+                seen.add(mesh)
+                jobs.append((a, obj, mesh))
+    temporary = []
+    changed = 0
+    try:
+        for a, anim, *_ in held:
+            if anim:
+                anim.action = None
+                anim.use_nla = False
+            a.data.pose_position = "POSE"
+        for a, obj, mesh in jobs:
+            temporary.append(_stand_in(context, a, obj, mesh))
+
+        def shapes(channels_by_tag):
+            for a in arms:
+                by_tag = _bones_by_tag(a)
+                for pb in a.pose.bones:
+                    pb.matrix_basis = Matrix.Identity(4)
+                for tag, channels in channels_by_tag.items():
+                    pb = by_tag.get(tag)
+                    if pb is not None:
+                        pb.matrix_basis = _basis(pb.bone, channels)
+            context.view_layer.update()
+            depsgraph = context.evaluated_depsgraph_get()
+            return [_coords(tmp.evaluated_get(depsgraph).data.vertices) for tmp in temporary]
+
+        rest, shaped = shapes({}), shapes(offs)
+        for (_, _, mesh), before, after in zip(jobs, rest, shaped):
+            delta = after - before
+            if not delta.size or np.abs(delta).max() < 1e-6:
+                continue
+            total = delta.copy()
+            if _BAKED in mesh.attributes:
+                earlier = np.empty(len(delta), dtype=np.float32)
+                mesh.attributes[_BAKED].data.foreach_get("vector", earlier)
+                total += earlier
+            else:
+                mesh.attributes.new(_BAKED, "FLOAT_VECTOR", "POINT")
+            mesh.attributes[_BAKED].data.foreach_set("vector", total)
+            _shift(mesh, delta)
+            changed += 1
+    finally:
+        for tmp in temporary:
+            bpy.data.objects.remove(tmp)
+        for a, anim, state, pose, position in held:
+            for pb in a.pose.bones:
+                pb.matrix_basis = pose[pb.name]
+            a.data.pose_position = position
+            if state:
+                anim.action = state[0]
+                if state[1] is not None:
+                    anim.action_slot = state[1]
+                anim.use_nla = state[2]
+
+    if changed:
+        # the shape is in the meshes now: left on the sliders it would show twice
+        total = _baked_values(settings)
+        for k, v in values.items():
+            total[k] = total.get(k, 0.0) + v
+        settings.baked = json.dumps({str(k): v for k, v in total.items()})
+        set_values(arm, {k: v for k, v in values_of(settings).items() if k not in values}, settings.extra)
+        _forget_history(arm)
+    return changed
+
+
+def _baked_values(settings) -> dict:
+    try:
+        return {int(k): float(v) for k, v in json.loads(settings.baked or "{}").items()}
+    except (ValueError, AttributeError):
+        return {}
+
+
+def unbake(arm) -> int:
+    """Take the baked shape out of the meshes again and give the sliders their values back."""
+    count = 0
+    arms = parts(arm)
+    for mesh in {m for a in arms for m in baked_meshes(a)}:
+        offset = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
+        mesh.attributes[_BAKED].data.foreach_get("vector", offset)
+        mesh.attributes.remove(mesh.attributes[_BAKED])
+        _shift(mesh, -offset)
+        count += 1
+    settings = arm.sz_rdr_expr
+    if settings.values:
+        values = values_of(settings)
+        values.update(_baked_values(settings))
+        for a in arms:
+            a.sz_rdr_expr.baked = "{}"
+        set_values(arm, values, settings.extra)
+        _forget_history(arm)
+    for a in arms:
+        a.sz_rdr_expr.baked = "{}"
+    return count
+
+
 # ---- YMT outfits ------------------------------------------------------------------------
 
 _YMT_CACHE: dict = {}     # path -> (modified time, [(label, {id: value})])
@@ -294,7 +587,7 @@ def _parse_outfits(text: str) -> list[tuple[str, dict]]:
     """[(label, {id: value})] for each outfit with slider values in its <expressions>. The label is
     the comment on the outfit's <Item> line when there is one (<!-- 1. Vampire -->), else its <name>."""
     out = []
-    for m in re.finditer(r"<expressions>(.*?)</expressions>", text, re.S):
+    for m in re.finditer(r"<expressions(?:\s[^<>]*?)?(?<!/)>(.*?)</expressions>", text, re.S):
         pairs = re.findall(r'<id\s+value="(-?\d+)"\s*/>\s*<value\s+value="([-+\d.eE]+)"\s*/>', m.group(1))
         if not pairs:
             continue
@@ -334,6 +627,29 @@ def _outfit_items(self, context):
     return _ENUM_ITEMS or [("0", "(no outfits)", "")]
 
 
+def _aim_at(settings, path: str, index: int):
+    """Point Write Into This Outfit at the outfit just loaded (index counts those with sliders)."""
+    global _SUSPENDED
+    with_sliders = [i for i, o in enumerate(target_outfits(path)) if o["sliders"]]
+    before = _SUSPENDED
+    _SUSPENDED = True
+    try:
+        settings.target_path = path
+        if 0 <= index < len(with_sliders):
+            settings.target_outfit = str(with_sliders[index])
+    except TypeError:
+        pass
+    finally:
+        _SUSPENDED = before
+
+
+def _on_target(self, context):
+    if not _SUSPENDED:
+        arm = _owner(self)
+        if arm is not None:
+            share(arm)
+
+
 def load_outfit(arm, index: int) -> str:
     """Put an outfit's values on the sliders (others to 0; ones this set does not use are kept as extras)."""
     settings = arm.sz_rdr_expr
@@ -343,6 +659,7 @@ def load_outfit(arm, index: int) -> str:
     label, values = outfits[index]
     known = {v.slider_id for v in settings.values}
     unknown = [k for k in values if k not in known]
+    _aim_at(settings, settings.ymt_path, index)
     set_values(arm, values, json.dumps({str(u): values[u] for u in unknown}))
     record(arm, force=True)
     extra = (f"; {len(unknown)} kept but not used by this expression set "
@@ -395,6 +712,163 @@ def _on_outfit(self, context):
         load_outfit(arm, int(self.ymt_outfit or 0))
 
 
+# ---- writing into a YMT -----------------------------------------------------------------
+
+_TAG = re.compile(r"<!--.*?-->|<\?.*?\?>|<(/?)([^\s/>!?]+)([^<>]*?)(/?)>", re.S)
+_TARGET_CACHE: dict = {}      # path -> (modified time, outfits)
+_TARGET_ITEMS: list = []
+
+
+def all_outfits(text: str) -> list[dict]:
+    """Every outfit of a YMT in file order, with where its <expressions> are: {"label", "sliders"
+    (has slider values), "expressions" (start, end, opening attributes) or None, "close" (where its
+    </Item> starts)}."""
+    out, stack, current = [], [], None
+    for m in _TAG.finditer(text):
+        closing, name, attributes, empty = m.groups()
+        if name is None:
+            continue
+        if not closing:
+            depth = len(stack)
+            if name == "Item" and depth == 2 and stack[-1][0] == "outfits":
+                current = {"open": m.end(), "expressions": None, "name": "", "label": ""}
+            if not empty:
+                stack.append((name, m.start(), m.end(), attributes))
+            elif current is not None and name == "expressions" and depth == 3:
+                current["expressions"] = (m.start(), m.end(), attributes)
+            continue
+        if not stack:
+            break
+        opened, start, opened_end, opened_attributes = stack.pop()
+        if current is None:
+            continue
+        depth = len(stack)
+        if opened == "expressions" and depth == 3:
+            current["expressions"] = (start, m.end(), opened_attributes)
+        elif opened == "name" and depth == 3:
+            current["name"] = text[opened_end:m.start()].strip()
+            comment = re.search(r"<!--(.*?)-->", text[current["open"]:start], re.S)
+            label = " ".join(comment.group(1).strip(" -").split()) if comment else ""
+            current["label"] = f"{label} ({current['name']})" if label else current["name"]
+        elif opened == "Item" and depth == 2:
+            current["close"] = m.start()
+            span = current["expressions"]
+            current["sliders"] = bool(span) and "<id " in text[span[0]:span[1]]
+            current["label"] = current["label"] or f"Outfit {len(out) + 1}"
+            out.append(current)
+            current = None
+    return out
+
+
+def target_outfits(path: str) -> list[dict]:
+    path = bpy.path.abspath(path) if path else ""
+    try:
+        mtime = os.path.getmtime(path)
+        cached = _TARGET_CACHE.get(path)
+        if cached is None or cached[0] != mtime:
+            with open(path, encoding="utf-8-sig", errors="replace") as f:
+                cached = (mtime, all_outfits(f.read()))
+            _TARGET_CACHE[path] = cached
+    except OSError:
+        return []
+    return cached[1]
+
+
+def _target_items(self, context):
+    global _TARGET_ITEMS
+    outfits = target_outfits(self.target_path) if self.target_path else []
+    _TARGET_ITEMS = [(str(i), f"{i + 1}. {o['label']}",
+                      "Has slider values" if o["sliders"] else "No slider values yet") for i, o in enumerate(outfits)]
+    return _TARGET_ITEMS or [("0", "(no outfits)", "")]
+
+
+def write_expressions(path: str, index: int, settings) -> str:
+    """Put the sliders into one outfit of a YMT in XML form, leaving everything else as it was.
+    The file as it was before the first write is kept beside it as <name>.bak. Returns the
+    outfit's label; raises ValueError when the file cannot take it."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    bom = raw.startswith(b"\xef\xbb\xbf")
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise ValueError("This is not a text file. Save the YMT as XML first (CodeX does this)")
+    if not text.lstrip().startswith("<"):
+        raise ValueError("This YMT is not in XML form. Save it as XML first (CodeX does this)")
+    outfits = all_outfits(text)
+    if not (0 <= index < len(outfits)):
+        raise ValueError("The file has no such outfit")
+    outfit = outfits[index]
+    newline = "\r\n" if "\r\n" in text else "\n"
+
+    span = outfit["expressions"]
+    at = span[0] if span else outfit["close"]
+    line_start = text.rfind("\n", 0, at) + 1
+    before = text[line_start:at]
+    on_own_line = not before.strip()
+    indent = before if on_own_line else ""
+    if not span and on_own_line:
+        indent += " "
+    block = ymt_block(settings, indent, step=" ")
+    attributes = (span[2] if span else "").strip().rstrip("/").strip() or 'itemType="MetaPedExpression"'
+    block = block.replace("<expressions>", f"<expressions {attributes}>", 1)
+    block = block.replace("<expressions/>", "<expressions />", 1).replace("\n", newline)
+    if span:
+        start = line_start if on_own_line else span[0]
+        text = text[:start] + block + text[span[1]:]
+    else:
+        start = line_start if on_own_line else outfit["close"]
+        text = text[:start] + block + newline + text[start:]
+
+    try:
+        ElementTree.fromstring(text.encode("utf-8"))
+    except ElementTree.ParseError as error:
+        raise ValueError(f"The result would not be valid XML, so nothing was written ({error})")
+    if not os.path.exists(path + ".bak"):
+        with open(path + ".bak", "wb") as f:
+            f.write(raw)
+    with open(path, "wb") as f:
+        f.write((b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8"))
+    _YMT_CACHE.pop(path, None)
+    _TARGET_CACHE.pop(path, None)
+    return outfit["label"]
+
+
+class SOLLUMZ_OT_rdr_expressions_write_ymt(Operator):
+    bl_idname = "sollumz.rdr_expressions_write_ymt"
+    bl_label = "Write Into This Outfit"
+    bl_description = ("Replace the chosen outfit's <expressions> in the YMT with the sliders (the YMT must be "
+                      "in XML form). The file as it was is kept beside it as .bak")
+
+    @classmethod
+    def poll(cls, context):
+        arm = target_armature(context)
+        return arm is not None and len(arm.sz_rdr_expr.values) > 0 and bool(arm.sz_rdr_expr.target_path)
+
+    def invoke(self, context, event):
+        settings = target_armature(context).sz_rdr_expr
+        outfits = target_outfits(settings.target_path)
+        index = int(settings.target_outfit or 0)
+        if not (0 <= index < len(outfits)):
+            return self.execute(context)
+        return context.window_manager.invoke_confirm(
+            self, event, title="Write expressions into the YMT?",
+            message=f"Outfit '{outfits[index]['label']}' in {os.path.basename(settings.target_path)}: "
+                    f"{_count(settings)} slider value(s) replace what it has",
+            confirm_text="Write")
+
+    def execute(self, context):
+        settings = target_armature(context).sz_rdr_expr
+        path = bpy.path.abspath(settings.target_path)
+        try:
+            label = write_expressions(path, int(settings.target_outfit or 0), settings)
+        except (OSError, ValueError) as error:
+            self.report({"ERROR"}, f"Could not write the YMT: {error}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Wrote {_count(settings)} slider value(s) into '{label}' of {os.path.basename(path)}")
+        return {"FINISHED"}
+
+
 # ---- properties ------------------------------------------------------------------------
 
 class RDRExpressionValue(PropertyGroup):
@@ -422,11 +896,17 @@ class RDRExpressionSettings(PropertyGroup):
     highlight: BoolProperty(name="Show Bones", default=False, update=_on_highlight,
                             description="Select the bones the slider you are editing moves")
     posed: StringProperty(default="[]", options={"HIDDEN"})
+    baked: StringProperty(default="{}", options={"HIDDEN"},
+                          description="Slider values that were baked into the meshes, given back by Undo Bake")
     ymt_path: StringProperty(name="YMT", subtype="FILE_PATH", options={"HIDDEN"},
                              description="The YMT the slider values were loaded from")
     ymt_outfit: EnumProperty(name="Variation", items=_outfit_items, update=_on_outfit,
                              description="Which outfit of the YMT to take the slider values from. "
                                          "Choosing one replaces the current values")
+    target_path: StringProperty(name="YMT File", subtype="FILE_PATH", options={"HIDDEN"}, update=_on_target,
+                                description="The YMT (XML form) to write the sliders into")
+    target_outfit: EnumProperty(name="Outfit", items=_target_items,
+                                description="The outfit of that YMT whose <expressions> get replaced")
     extra: StringProperty(default="{}", options={"HIDDEN"},
                           description="Values from a YMT that this expression set does not use (hat placement...), "
                                       "kept so Copy as YMT gives them back")
@@ -454,6 +934,7 @@ class SOLLUMZ_OT_rdr_expressions_setup(Operator):
         finally:
             _SUSPENDED = False
         fill(arm)
+        share(arm)
         found = len(set(_bones_by_tag(arm)) & _program_bones(arm.sz_rdr_expr.expression_set))
         if found == 0:
             self.report({"WARNING"}, "This armature has none of the bones the expressions move. Use the ped's "
@@ -480,7 +961,7 @@ def remove_setup(arm):
         for pb in arm.pose.bones:
             _select(pb, False)
     arm.property_unset("sz_rdr_expr")
-    _HISTORY.pop(arm.name_full, None)
+    _forget_history(arm)
     fit = getattr(arm, "sz_rdr_fit", None)
     if fit is not None and fit.on:
         from . import rdr_fit_ui
@@ -499,9 +980,12 @@ class SOLLUMZ_OT_rdr_expressions_remove(Operator):
 
     def execute(self, context):
         arm = target_armature(context)
-        remove_setup(arm)
+        arms = [a for a in parts(arm) if len(a.sz_rdr_expr.values)]
+        for a in arms:
+            remove_setup(a)
         _redraw()
-        self.report({"INFO"}, f"Expressions removed from '{arm.name}'")
+        self.report({"INFO"}, f"Expressions removed from '{arm.name}'"
+                              + (f" and {len(arms) - 1} other part(s)" if len(arms) > 1 else ""))
         return {"FINISHED"}
 
 
@@ -657,7 +1141,7 @@ def extra_values(settings) -> dict:
         return {}
 
 
-def ymt_block(settings, indent: str = "") -> str:
+def ymt_block(settings, indent: str = "", step: str = "  ") -> str:
     """The sliders that are not 0 as a YMT <expressions> block, grouped and named in comments."""
     values = values_of(settings)
     values.update({k: v for k, v in extra_values(settings).items() if k not in values})
@@ -670,11 +1154,11 @@ def ymt_block(settings, indent: str = "") -> str:
         ids = [k for k in values if groups.get(k, "") == group]
         if not ids:
             continue
-        lines.append(f"{indent}  <!-- {title} -->")
+        lines.append(f"{indent}{step}<!-- {title} -->")
         for k in ids:
-            lines += [f"{indent}  <!-- {rx.slider_name(k)} -->", f"{indent}  <Item>",
-                      f'{indent}    <id value="{k}" />', f'{indent}    <value value="{values[k]:.6f}" />',
-                      f"{indent}  </Item>"]
+            lines += [f"{indent}{step}<!-- {rx.slider_name(k)} -->", f"{indent}{step}<Item>",
+                      f'{indent}{step}{step}<id value="{k}" />', f'{indent}{step}{step}<value value="{values[k]:.6f}" />',
+                      f"{indent}{step}</Item>"]
     lines.append(indent + "</expressions>")
     return "\n".join(lines)
 
@@ -736,6 +1220,58 @@ class SOLLUMZ_OT_rdr_expressions_save_ymt(Operator):
             self.report({"ERROR"}, f"Cannot write the file: {e}")
             return {"CANCELLED"}
         self.report({"INFO"}, f"Saved {_count(settings)} slider value(s) to {path}")
+        return {"FINISHED"}
+
+
+class SOLLUMZ_OT_rdr_expressions_bake(Operator):
+    bl_idname = "sollumz.rdr_expressions_bake"
+    bl_label = "Bake Into Mesh"
+    bl_description = ("Make the face and body sliders part of the meshes, every detail level, so an export keeps "
+                      "the shape. The bones do not move, and hat sliders are not baked. Take the same values out "
+                      "of the ped's YMT, or the game applies them twice")
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        if not _has_sliders(context):
+            return False
+        return any(abs(v.value) > 1e-6 and v.group in _BAKE_GROUPS
+                   for v in target_armature(context).sz_rdr_expr.values)
+
+    def execute(self, context):
+        arm = target_armature(context)
+        if context.object is not None and context.object.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        if not deformed_meshes(arm):
+            self.report({"WARNING"}, f"No mesh is skinned to '{arm.name}'")
+            return {"CANCELLED"}
+        changed = bake(context, arm)
+        _redraw()
+        if not changed:
+            self.report({"WARNING"}, "These sliders move none of the meshes, so nothing was baked")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Baked into {changed} mesh(es). Remove the same face and body values from the "
+                              "YMT's <expressions>, or the game applies them twice")
+        return {"FINISHED"}
+
+
+class SOLLUMZ_OT_rdr_expressions_unbake(Operator):
+    bl_idname = "sollumz.rdr_expressions_unbake"
+    bl_label = "Undo Bake"
+    bl_description = "Give the meshes their shape from before Bake Into Mesh, and the sliders their values"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        arm = target_armature(context)
+        return arm is not None and bool(baked_meshes(arm))
+
+    def execute(self, context):
+        if context.object is not None and context.object.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        count = unbake(target_armature(context))
+        _redraw()
+        self.report({"INFO"}, f"Removed the baked shape from {count} mesh(es)")
         return {"FINISHED"}
 
 
@@ -815,6 +1351,8 @@ class SOLLUMZ_PT_rdr_expressions(Panel):
             row = box.row()
             row.scale_y = 1.4
             row.operator(SOLLUMZ_OT_rdr_expressions_setup.bl_idname, icon="ADD")
+            if SOLLUMZ_OT_rdr_expressions_unbake.poll(context):
+                box.operator(SOLLUMZ_OT_rdr_expressions_unbake.bl_idname, icon="LOOP_BACK")
             return
         sync_history(arm)
         h = history(arm)
@@ -824,6 +1362,9 @@ class SOLLUMZ_PT_rdr_expressions(Panel):
         row.label(text=arm.name, icon="ARMATURE_DATA")
         row.prop(settings, "live", text="", toggle=True, icon="HIDE_OFF" if settings.live else "HIDE_ON")
         layout.prop(settings, "expression_set", text="")
+        count = len(parts(arm))
+        layout.prop(context.scene, "sz_rdr_expr_all", toggle=True, icon="LINKED" if sharing() else "UNLINKED",
+                    text=f"All Parts ({count} skeletons)" if count > 1 else "All Parts")
 
         # undo / redo / reset
         row = layout.row(align=True)
@@ -916,6 +1457,25 @@ class SOLLUMZ_PT_rdr_expressions(Panel):
             row = col.row(align=True)
             row.operator(SOLLUMZ_OT_rdr_expressions_copy_ymt.bl_idname, text="Copy", icon="COPYDOWN")
             row.operator(SOLLUMZ_OT_rdr_expressions_save_ymt.bl_idname, text="Save as File", icon="EXPORT")
+            box = body.box()
+            box.label(text="Write straight into a YMT:")
+            box.prop(settings, "target_path", text="")
+            box.prop(settings, "target_outfit", text="")
+            box.operator(SOLLUMZ_OT_rdr_expressions_write_ymt.bl_idname, icon="FILE_TICK")
+
+        # bake
+        body = _section(layout, "SOLLUMZ_rdr_expr_bake", "Bake", "MESH_DATA")
+        if body:
+            col = body.column(align=True)
+            row = col.row()
+            row.scale_y = 1.2
+            row.operator(SOLLUMZ_OT_rdr_expressions_bake.bl_idname, icon="MESH_DATA")
+            if SOLLUMZ_OT_rdr_expressions_unbake.poll(context):
+                col.operator(SOLLUMZ_OT_rdr_expressions_unbake.bl_idname, icon="LOOP_BACK")
+                col.label(text="Baked: exports keep the shape.", icon="CHECKMARK")
+                col.label(text="Take those values out of the YMT.")
+            else:
+                col.label(text="Sliders alone are not exported.", icon="INFO")
 
         layout.separator()
         layout.operator(SOLLUMZ_OT_rdr_expressions_remove.bl_idname, icon="TRASH")
@@ -923,7 +1483,17 @@ class SOLLUMZ_PT_rdr_expressions(Panel):
 
 def register():
     bpy.types.Object.sz_rdr_expr = PointerProperty(type=RDRExpressionSettings)
+    bpy.types.Scene.sz_rdr_expr_all = BoolProperty(
+        name="All Parts", default=True, update=_on_all_parts,
+        description="One set of sliders for every piece of the ped, as in the game: the skeletons that stand in "
+                    "the same spot. Off: each skeleton has its own")
+    bpy.app.handlers.depsgraph_update_post.append(_on_scene_change)
 
 
 def unregister():
+    if _on_scene_change in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.remove(_on_scene_change)
+    if bpy.app.timers.is_registered(_share_with_new):
+        bpy.app.timers.unregister(_share_with_new)
+    del bpy.types.Scene.sz_rdr_expr_all
     del bpy.types.Object.sz_rdr_expr
