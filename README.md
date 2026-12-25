@@ -1,69 +1,151 @@
-# WIP Sollumz version with RDR support
-## Do not use if you are not aware with Sollumz codebase. NOT FOR REGULAR USAGE
+<p align="center">
+  <img src="https://staticdelivery.nexusmods.com/mods/3024/images/9845/9845-1791583487-1853402975.png" alt="Sir Joseph's Sollumz RDR">
+</p>
 
-# Upstream README
+<h1 align="center">Sir Joseph's Sollumz RDR</h1>
 
-# Sollumz
-Blender plugin to import, export, or create GTA V assets in the Codewalker XML format.
+<p align="center">
+  <b>A Blender add-on for RDR2 modding.</b><br>
+  Pull clothing, props and vehicles straight out of your game, dress up your ped, edit YLD cloth,<br>
+  shape faces, play and make animations, build guns and export it all back.
+</p>
 
-By Skylumz, Colton Fox and alexguirre.
+<p align="center">
+  <img src="https://img.shields.io/badge/Blender-4.2%20to%205.2-ea7600?style=for-the-badge&logo=blender&logoColor=white" alt="Blender 4.2 to 5.2">
+  <img src="https://img.shields.io/badge/Red%20Dead%20Redemption-2-8b0000?style=for-the-badge" alt="Red Dead Redemption 2">
+  <img src="https://img.shields.io/badge/License-GPLv3-blue?style=for-the-badge" alt="GPLv3">
+</p>
 
-## Join our Discord
-Join the Sollumz [discord server](https://discord.sollumz.org/) to ask questions and chat with the community!
-## Using the plugin
-See the [wiki](https://docs.sollumz.org/) to get started. Make sure to read the wiki before posting an issue or asking questions! Also, see the Tutorials and Resources channel on the Discord server.
+<p align="center">
+  <a href="https://github.com/SirJosephWindsor/Sollumz_RDR/releases/latest"><b>⬇ Download</b></a> ·
+  <a href="#install"><b>Install</b></a> ·
+  <a href="#automatic-updates"><b>Automatic updates</b></a> ·
+  <a href="#features"><b>Features</b></a> ·
+  <a href="https://www.nexusmods.com/reddeadredemption2/mods/9845"><b>Nexus Mods</b></a>
+</p>
 
-**Note:** The issue tracker should be for bug reports and feature requests only. If you are having an issue and you are not sure if it is a bug or not, ask on the Discord server first!
+> [!NOTE]
+> This is an **experimental** fork, actively in development. Not every feature is tested in game yet, so keep backups of the files you replace.
 
-## Features ##
+![Sir Joseph next to the Fork Options panel](.github/images/fork-options.jpg)
 
-**Supported Formats**
-  * YDD
-  * YDR
-  * YFT
-  * YBN
-  * YTYP
-  * YCD
-  * YMAP (Partial)
+Everything new lives in one place. Press **N** in the 3D view, open **Sollumz Tools** and look for **Sir Joseph's Fork Options**. RDR2 is the default game.
 
-**General Features**
-  * Import / Export
-  * Automatic texture loading
-  * Vertex colors
-  * Bones and weights
-  * Animations
-  * Custom normals
-  * Shader editing
-  * Vehicle creation/editing
-  * Dynamic prop creation/editing
+## Features
 
-## Requirements ##
-  * Latest CodeWalker release from [their discord](https://discord.gg/codewalker)
-  * [Blender 4.0 or newer](http://www.blender.org/download/)
+| | |
+|---|---|
+| [**Import from your game**](#import-from-your-game) | Type a name, get the model with its textures |
+| [**Make clothing**](#make-clothing) | A wizard, a clipping finder, hats and seams |
+| [**Cloth physics**](#cloth-physics-yld) | Edit, transfer or make new YLD cloth |
+| [**Faces, bodies and hats**](#faces-bodies-and-hats) | Live expression sliders, YMT friendly |
+| [**Animations**](#animations) | Play, create and retarget YCD animations |
+| [**Guns**](#guns) | Swap parts or put your own gun in |
+| [**World and export**](#world-and-export) | Navmeshes, YTYP, fragments and an export check |
 
-## Installation ##
+### Import from your game
 
-Follow the [installation instructions on our wiki](https://docs.sollumz.org/getting-started/installation).
+![Import From Game](.github/images/import-from-game.jpg)
 
----
+- **Import From Game:** type a name and bring in clothing, props and vehicles from the game or from your installed mods, textures included. No exporting by hand.
+- **Outfit Loader:** load a whole outfit from a YMT onto one skeleton, with its textures and tints.
+- **Automatic textures, cloth and skeletons:** missing textures (high resolution first), the matching `.yld` and the right `meta_base` skeleton are found for you.
+- **Texture buttons:** Refresh Textures, Clear Texture Cache, and an option to use your own modded textures.
+- **Looks closer to the game:** better skin, hair, beards, leather, metal and micro-detail, plus better previews for props and terrain.
+- **Tint preview:** see tintable textures in the colours the game gives them. Preview only, your files are not changed.
 
-### Supporters ❤️ ###
+### Make clothing
 
-A big thank you to all of our supporters, including:
+![Clipping Finder](.github/images/make-clothing.jpg)
 
-- Code contributors on [GitHub](https://github.com/Sollumz/Sollumz/graphs/contributors).
-- Financial contributors on [Open Collective](https://opencollective.com/sollumz) and [GitHub Sponsors](https://github.com/sponsors/Sollumz).
-- dexyfex and the [CodeWalker](https://github.com/dexyfex/CodeWalker) contributors.
-- Our wiki host [GitBook](https://www.gitbook.com/).
+- **Clothing Wizard:** pick a game item and put your mesh in. It takes the item's weights, shaders (with your textures), vertex colours and detail levels. Then add cloth, join seams, check and export from the same panel.
+- **Clipping Finder:** click one item and everything poking through it is marked in red, with buttons to lift one side out or tuck the other in.
+- **Wear It Like In Game:** hats sit at their own height, hair presses flat under them, coats and belts fit like in game.
+- **Hat Flattening:** add it to haircuts that don't have it, and preview how hats press the hair down.
+- **Transfer Weights and Seam Fixer:** give one item the skinning of another, and make heads, hands and bodies meet without a seam.
+- **Bone mapping when you join geometry:** added a hair strand or merged an accessory? The bone table is updated for you.
 
----
+### Cloth physics (YLD)
+
+![Cloth editing](.github/images/cloth.jpg)
+
+- **Full YLD import:** single drawables and multi-drawable merges, with the right `.yld` found automatically.
+- **Edit it in Blender:** the physics grid, the visible mesh, or both together. Pin and unpin points, change point values and edit the collision capsules.
+- **Make new cloth:** paint an area and build a simulation under it, transfer the cloth of a similar item, or use a completely new proxy mesh.
+- **Holds its shape in game:** springs are rescaled on export so edited cloth doesn't snap back.
+- **Keeps your edits:** reweight, reshape or add geometry to coats, ponchos, chaps and hats; the cloth parts are re-attached on export.
+
+### Faces, bodies and hats
+
+![Expression sliders](.github/images/expressions.jpg)
+
+- **Expression sliders:** face, body and hat sliders that change the model live.
+- **YMT friendly:** load the values from a YMT, flip through its variations, undo, redo or go back to what the YMT had.
+- **Take them with you:** copy or save your values as a ready-to-paste `<expressions>` block.
+
+### Animations
+
+![Animation Player](.github/images/animations.jpg)
+
+- **Animation Player:** search the game's animations and play them on your ped, faces included. Open your own or a mod's `.ycd` too.
+- **Make your own:** create new animations or edit the game's, and export a game-ready `.ycd` directly.
+- **Retarget:** copy Mixamo, GTA V, Rigify or other RDR2 animations onto any RDR2 ped.
+- **Weapon placements:** see where revolvers, long arms, bows, knives, lanterns and satchels sit on the body.
+
+### Guns
+
+![Gun parts](.github/images/guns.jpg)
+
+- **Swap parts:** try grips, stocks, sights, magazines, wraps and scopes with one click, each sitting on the gun's own bones.
+- **Put your own gun in:** your mesh takes the game gun's name, bones, collision and shaders, and loose pieces are rigged by position.
+- **Weapon materials:** wood, metal and tints show properly in Blender.
+
+### World and export
+
+- **Navmeshes (YNV):** import, edit, add special links, export and build the game `.ynv`.
+- **YTYP:** props and interiors import and export without losing data.
+- **Fragments (YFT):** export props with physics, and your skeleton edits are written to the file.
+- **Export Check:** finds what would break in game before you export, with Fix buttons for the easy ones.
+- **Nothing gets lost:** per-drawable and extra skeletons survive merged imports and exports, render flags are written correctly, and shader settings export the way the file had them.
+
+## Requirements
+
+- [Blender](https://download.blender.org/release/) 4.2 to 5.2
+- Optional: **CodeX** (tested with CodeX 29) or **OpenRDR2**. They are needed for everything that reads your game files (import from game, automatic textures and cloth, game animations) and for writing game-ready files. Without them, XML import and export work as usual.
+
+## Install
+
+1. Download the `.zip` from the [latest release](https://github.com/SirJosephWindsor/Sollumz_RDR/releases/latest). Don't unpack it.
+2. In Blender: **Edit → Preferences → Get Extensions**.
+3. Click the **⌄** menu at the top right, then **Install from Disk**.
+4. Choose the `.zip`, then **restart Blender**.
+
+This replaces an existing Sollumz RDR (Development) install that was made the same way, and your settings are kept. If you installed it any other way, remove that one first so the two don't clash.
+
+## Automatic updates
+
+Add this repository to Blender once, instead of installing the zip, and new releases show up inside Blender.
+
+1. In Blender: **Edit → Preferences → Get Extensions**. Allow online access if Blender asks.
+2. Open **Repositories** at the top right, click **+**, then **Add Remote Repository**.
+3. Paste this address and tick **Check for Updates on Startup**:
+
+   ```
+   https://github.com/SirJosephWindsor/Sollumz_RDR/releases/latest/download/index.json
+   ```
+
+4. Find **Sollumz RDR** in the list and click **Install**. From then on, updating is one click.
+
+Already installed from a zip? Uninstall that copy first.
+
+## Credits
+
+- The [Sollumz](https://github.com/Sollumz/Sollumz) team (Skylumz, Colton Fox, alexguirre and contributors) and the [Sollumz RDR](https://github.com/Sollumz/Sollumz_RDR) project this fork is built on. Head over there if you want to help the original.
+- Special thanks to [M1rage0fSp1ders](https://www.nexusmods.com/profile/M1rage0fSp1ders)!
 
 ## License
 
-Copyright (C) 2020-2025 Skylumz, Colton and alexguirre
+This is a modified version of Sollumz, released under the [GNU General Public License v3](./LICENSE) or later.
+Original copyright © 2020-2025 Skylumz, Colton and alexguirre. It comes without any warranty.
 
-This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
-
-This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the [GNU General Public License](./LICENSE) for more details.
-
-You should have received a copy of the GNU General Public License along with this program. If not, see <https://www.gnu.org/licenses/>.
+Red Dead Redemption 2 belongs to Rockstar Games. This project is not made or endorsed by them.

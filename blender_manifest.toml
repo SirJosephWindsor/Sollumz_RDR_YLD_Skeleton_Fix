@@ -27,4 +27,5 @@ paths_exclude_pattern = [
   "__pycache__/",
   "/.git/",
   "/dev/",
+  "/.github/",
 ]
