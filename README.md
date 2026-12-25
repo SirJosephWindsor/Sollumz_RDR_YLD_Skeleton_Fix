@@ -29,7 +29,7 @@
 </p>
 
 > [!NOTE]
-> This is an **experimental** fork, actively in development. Not every feature is tested in game yet, so keep backups of the files you replace.
+> This is an **experimental** fork, actively in development.
 
 ![Sir Joseph next to the Fork Options panel](.github/images/fork-options.jpg)
 
