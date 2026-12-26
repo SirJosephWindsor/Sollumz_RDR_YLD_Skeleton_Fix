@@ -23,7 +23,7 @@
 <p align="center">
   <a href="https://github.com/SirJosephWindsor/Sollumz_RDR_YLD_Skeleton_Fix/releases/latest"><b>⬇ Download</b></a> ·
   <a href="#install"><b>Install</b></a> ·
-  <a href="#automatic-updates"><b>Automatic updates</b></a> ·
+  <a href="#updates"><b>Updates</b></a> ·
   <a href="#features"><b>Features</b></a> ·
   <a href="https://www.nexusmods.com/reddeadredemption2/mods/9845"><b>Nexus Mods</b></a>
 </p>
@@ -134,13 +134,25 @@ Everything new lives in one place. Press **N** in the 3D view, open **Sollumz To
 
 This replaces an existing Sollumz RDR (Development) install that was made the same way, and your settings are kept. If you installed it any other way, remove that one first so the two don't clash.
 
-## Updating a zip install
+## Updates
 
-Open **Sir Joseph's Fork Options** and click **Check for Updates**. If there is a newer version, one click installs it over yours and keeps your settings. Blender's **Allow Online Access** has to be on.
+There are two ways to get new versions. You only need one.
 
-## Automatic updates
+| | Check for Updates button | Blender repository |
+|---|---|---|
+| Setup | None, just install the zip | Add one address to Blender, once |
+| Finding out | You click the button | Blender tells you when it starts |
+| Updating | One click in the add-on | One click in Get Extensions |
 
-Add this repository to Blender once, instead of installing the zip, and new releases show up inside Blender.
+Both keep your settings and need Blender's **Allow Online Access**.
+
+### Option 1: the button (zip installs)
+
+In the 3D viewport press **N**, open the **Sollumz Tools** tab, then **Sir Joseph's Fork Options** and click **Check for Updates**. If there is a newer version, a second button installs it over yours. Restart Blender afterwards.
+
+The button came with 1.18. On an older version, install the latest zip by hand once.
+
+### Option 2: the Blender repository
 
 1. In Blender: **Edit → Preferences → Get Extensions**. Allow online access if Blender asks.
 2. Open **Repositories** at the top right, click **+**, then **Add Remote Repository**.
