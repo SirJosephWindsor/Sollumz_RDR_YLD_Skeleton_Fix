@@ -20,14 +20,15 @@
       ],
       "permissions": {
         "files": "Import/export CodeWalker XML files and save/load presets",
-        "clipboard": "Copy/paste location and rotation of objects"
+        "clipboard": "Copy/paste location and rotation of objects",
+        "network": "Check GitHub for a newer version and download it"
       },
       "tags": [
         "Import-Export"
       ],
       "archive_url": "https://github.com/SirJosephWindsor/Sollumz_RDR_YLD_Skeleton_Fix/releases/download/v2.7.2-sirjoseph.18/Sir.Joseph.s.Sollumz.RDR.1.18.zip",
-      "archive_size": 6263119,
-      "archive_hash": "sha256:e44dba61d9b7c3c616faa137d9a64ed6e3fb619f1cc1adffd1fd6b1e1ced80af"
+      "archive_size": 6265892,
+      "archive_hash": "sha256:a4c040654b3ebfce2f2b7a4253e754b8d976bfa398f25ec55409fbbb8e74e68a"
     }
   ]
 }
