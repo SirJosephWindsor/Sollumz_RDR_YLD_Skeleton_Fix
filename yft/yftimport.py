@@ -45,6 +45,8 @@ def import_yft(filepath: str):
         set_import_export_current_game(SollumzGame.RDR)
         from ..ydr.rdr_textures import prefetch_for_import
         prefetch_for_import(non_hi_filepath, [d for d in (getattr(yft_xml, "drawable", None),) if d is not None])
+        if not yft_xml.drawable.skeleton.bones and not getattr(yft_xml, "cloths", None):
+            logger.warning(f"{os.path.basename(non_hi_filepath)} has no skeleton (no drawable inside it)")
 
     # Import the _hi.yft.xml if it exists
     hi_xml = YFT.from_xml_file(hi_filepath) if os.path.exists(hi_filepath) else None

@@ -220,6 +220,9 @@ class SOLLUMZ_OT_export_assets(bpy.types.Operator, TimedOperator):
             return {"RUNNING_MODAL"}
 
     def execute_timed(self, context: bpy.types.Context):
+        from .ydr import rdr_cloth_preview
+
+        rdr_cloth_preview.stop(context)      # export the item itself, not the copies standing in for it
         # the hat preview's stand-in bones are not part of any skeleton
         with without_stand_ins(context.scene):
             return self._export(context)

@@ -41,7 +41,7 @@ Everything new lives in one place. Press **N** in the 3D view, open **Sollumz To
 |---|---|
 | [**Import from your game**](#import-from-your-game) | Type a name, get the model with its textures |
 | [**Make clothing**](#make-clothing) | A wizard, a clipping finder, hats and seams |
-| [**Cloth physics**](#cloth-physics-yld) | Edit, transfer or make new YLD cloth |
+| [**Cloth physics**](#cloth-physics-yld) | Fit, preview, edit or transfer YLD cloth |
 | [**Faces, bodies and hats**](#faces-bodies-and-hats) | Live expression sliders, YMT friendly |
 | [**Animations**](#animations) | Play, create and retarget YCD animations |
 | [**Guns**](#guns) | Swap parts or put your own gun in |
@@ -73,6 +73,9 @@ Everything new lives in one place. Press **N** in the 3D view, open **Sollumz To
 
 ![Cloth editing](.github/images/cloth.jpg)
 
+- **Fit Cloth From The Game:** one button gives your item the cloth of the game item shaped most like it, fitted to its length. It works on items that never had cloth.
+- **Movement Preview:** watch the cloth move while the character walks, runs or turns around, or plays any animation. It is a close likeness, not the game itself.
+- **Tear check:** finds where the mesh would split, before you start the game.
 - **Full YLD import:** single drawables and multi-drawable merges, with the right `.yld` found automatically.
 - **Edit it in Blender:** the physics grid, the visible mesh, or both together. Pin and unpin points, change point values and edit the collision capsules.
 - **Make new cloth:** paint an area and build a simulation under it, transfer the cloth of a similar item, or use a completely new proxy mesh.
@@ -95,6 +98,11 @@ Everything new lives in one place. Press **N** in the 3D view, open **Sollumz To
 - **Make your own:** create new animations or edit the game's, and export a game-ready `.ycd` directly.
 - **Retarget:** copy Mixamo, GTA V, Rigify or other RDR2 animations onto any RDR2 ped.
 - **Weapon placements:** see where revolvers, long arms, bows, knives, lanterns and satchels sit on the body.
+
+### Skeletons and gun positions
+
+- **Skeleton editor:** load any of the game's `meta_base` skeletons or your own `.yft.xml`, no drawable needed. Add bones or copy missing ones from another skeleton, then save.
+- **Gun positions:** move where revolvers, long arms, bows, knives, lanterns and satchels sit on the body, and mirror them to the other side.
 
 ### Guns
 

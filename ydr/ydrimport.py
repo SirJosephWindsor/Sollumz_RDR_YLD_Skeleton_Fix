@@ -595,18 +595,36 @@ def create_drawable_skel(skeleton_xml: Skeleton, armature_obj: bpy.types.Object)
 
     bpy.ops.object.mode_set(mode="EDIT")
 
-    for bone_xml in bones:
-        create_bpy_bone(bone_xml, armature_obj.data)
+    # the names Blender gave: a repeated name in the file (the meta_base skeletons have some) gets .001
+    names = [None] * len(bones)
+    for index in _parents_first([bone_xml.parent_index for bone_xml in bones]):
+        names[index] = create_bpy_bone(bones[index], armature_obj.data, names)
 
     bpy.ops.object.mode_set(mode="OBJECT")
 
-    for bone_xml in bones:
-        set_bone_properties(bone_xml, armature_obj.data)
+    for index, (bone_xml, name) in enumerate(zip(bones, names)):
+        set_bone_properties(bone_xml, armature_obj.data, name)
+        armature_obj.data.bones[name]["sz_skel_index"] = index     # its place in the file
 
     return armature_obj
 
 
-def create_bpy_bone(bone_xml: Bone, armature: bpy.types.Armature):
+def _parents_first(parents: list[int]) -> list[int]:
+    """Bone numbers in file order, except that a parent listed after its child (merged skeletons do that) comes
+    first."""
+    order, seen = [], set()
+    for index in range(len(parents)):
+        chain = []
+        while 0 <= index < len(parents) and index not in seen:
+            seen.add(index)
+            chain.append(index)
+            index = parents[index]
+        order.extend(reversed(chain))
+    return order
+
+
+def create_bpy_bone(bone_xml: Bone, armature: bpy.types.Armature, names: list | None = None):
+    # names: the Blender name of each file bone, needed when bones are not created in file order
     # bpy.context.view_layer.objects.active = armature
     edit_bone = armature.edit_bones.new(bone_xml.name)
     
@@ -614,7 +632,8 @@ def create_bpy_bone(bone_xml: Bone, armature: bpy.types.Armature):
             edit_bone = armature.edit_bones.new(bone_xml.name)
 
     if bone_xml.parent_index != -1:
-        edit_bone.parent = armature.edit_bones[bone_xml.parent_index]
+        edit_bone.parent = armature.edit_bones[bone_xml.parent_index if names is None
+                                               else names[bone_xml.parent_index]]
 
     # https://github.com/LendoK/Blender_GTA_V_model_importer/blob/master/importer.py
     mat_rot = bone_xml.rotation.to_matrix().to_4x4()
@@ -628,7 +647,7 @@ def create_bpy_bone(bone_xml: Bone, armature: bpy.types.Armature):
     if edit_bone.parent is not None:
         edit_bone.matrix = edit_bone.parent.matrix @ edit_bone.matrix
 
-    return bone_xml.name
+    return edit_bone.name
 
 
 def set_bone_properties(bone_xml: Bone, armature: bpy.types.Armature, bone_name: str | None = None):

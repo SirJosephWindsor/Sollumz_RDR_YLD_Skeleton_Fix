@@ -95,6 +95,11 @@ def create_ydd_xml(
             _restore_rdr2_skeleton_from_source(child, drawable_xml)
             _apply_rdr2_bone_edits(child, drawable_xml, _rdr2_armatures(ydd_obj, ydd_armature))
 
+        # A drawable without a <Hash> in its source is named after its <Name> here, ".#dd" and all: that
+        # suffix must not become part of its key (the cloth file is matched by the same name)
+        if current_game() == SollumzGame.RDR and str(drawable_xml.hash or "").endswith(".#dd"):
+            drawable_xml.hash = drawable_xml.hash[:-4]
+
         if current_game() == SollumzGame.GTA:
             ydd_xml.append(drawable_xml)
         elif current_game() == SollumzGame.RDR:

@@ -8,11 +8,10 @@ Blender is replaced:
 - main drawable: shader group (materials), models for every LOD, extents
 - physics child drawables (e.g. the lid of a pocket watch): models for every LOD, extents
 - physics group values (strength, joint stiffness, soft angles, flags, scales...) of bones that already had a group
-- bone positions and rotations: every skeleton bone moved or rotated in Blender (in edit mode) gets its new rest
-  transform relative to its parent; untouched bones stay exactly as in the source file. (BoneTransforms are the pose
-  relative to the rest -- identity in the game's files -- and are kept.)
+- the skeleton (see rdr_skeleton.py): bones moved or rotated in edit mode, bones added (they go at the end of the
+  file), bones given another parent, and bones deleted from the end of the file; untouched bones stay as they were
 
-NOT exported (kept from the template): adding/removing/renaming bones, bone flags, joint limits, collision bounds,
+NOT exported (kept from the template): renaming bones, bone flags of existing bones, joint limits, collision bounds,
 physics children layout/masses, glass windows. Adding/removing physics children is not supported.
 
 The template is looked up in this order:
@@ -40,6 +39,7 @@ from ..ydr.ydrexport import (
 )
 from .. import logger
 from . import rdr_frag_patch as patch
+from . import rdr_skeleton as sk
 
 TEMPLATE_PROP = "rdr2_frag_template_z"      # zlib+base64 of the source .yft.xml
 SOURCE_PATH_PROP = "rdr2_frag_source_path"  # absolute path of the source .yft.xml
@@ -196,38 +196,37 @@ def _group_values(bone: bpy.types.Bone) -> tuple[dict[str, float], list[bool]]:
     return values, [bool(f) for f in props.flags]
 
 
-def _patch_skeleton(root: ET.Element, armature_obj: bpy.types.Object) -> list[str]:
-    """Write bones moved or rotated in Blender into the template's skeleton. Returns their names.
+def _patch_skeleton(root: ET.Element, armature_obj: bpy.types.Object) -> Optional[dict]:
+    """Write the skeleton as edited in Blender (moved, added, re-parented, removed bones) into the
+    template. Returns what changed, by bone name; None when the edits cannot be written."""
+    from .rdr_skeleton_ui import write_skeleton
 
-    The importer builds each bone from its file transform composed with its parent's, so a
-    bone's rest matrix relative to its parent bone gives the file's position and rotation back;
-    where that differs from the file (more than 0.1 mm or a tiny rotation) it was edited."""
-    from mathutils import Quaternion, Vector
+    nothing = {"moved": [], "added": [], "reparented": [], "removed": []}
+    if armature_obj is None or armature_obj.type != "ARMATURE" or not patch.skeleton_bone_items(root):
+        return nothing
+    before = sk.check(root)
+    try:
+        report = write_skeleton(root, armature_obj, pose=False)
+    except ValueError as error:
+        logger.error(f"The skeleton cannot be exported: {error}")
+        return None
+    problems = sk.new_problems(before, root)
+    if problems:
+        logger.error(f"The skeleton would be broken, nothing written: {problems[0]}")
+        return None
+    for name, why in report["kept"]:
+        logger.warning(f"Bone '{name}' was deleted in Blender but is kept in the file: {why}.")
+    for was, now in report["renamed"]:
+        logger.warning(f"Bone '{was}' keeps its name in the file: renaming to '{now}' is not exported.")
+    return report
 
-    items = patch.skeleton_bone_items(root)
-    if not items or armature_obj is None or armature_obj.type != "ARMATURE":
-        return []
-    rests = [patch.bone_rest(item) for item in items]
-    bone_by_tag = {int(b.bone_properties.tag): b for b in armature_obj.data.bones}
-    changed = []
-    for item, (tag, parent_index, position, rotation) in zip(items, rests):
-        bone = bone_by_tag.get(tag)
-        if bone is None:
-            continue
-        has_parent = 0 <= parent_index < len(rests)
-        parent = bone_by_tag.get(rests[parent_index][0]) if has_parent else None
-        if has_parent and parent is None:
-            continue
-        local = parent.matrix_local.inverted() @ bone.matrix_local if parent is not None else bone.matrix_local
-        t, q = local.to_translation(), local.to_quaternion().normalized()
-        q0 = Quaternion(rotation).normalized()
-        if (t - Vector(position)).length <= 1e-4 and 1.0 - abs(q.dot(q0)) <= 1e-6:
-            continue
-        if q.dot(q0) < 0:
-            q.negate()                                  # same rotation, keep the file's sign
-        patch.set_bone_rest(item, t, (q.w, q.x, q.y, q.z))
-        changed.append(item.findtext("Name") or str(tag))
-    return changed
+
+def _skin_follows_file(drawable_obj: bpy.types.Object, armature_obj: bpy.types.Object, root: ET.Element) -> bool:
+    """Whether the bones the meshes are weighted to have the same number in Blender as in the file.
+    Exported meshes number bones in Blender's order, which new bones can shift."""
+    place = {name: i for i, name in enumerate(sk.base_names([b.name for b in sk.bones(root)]))}
+    used = {group.name for obj in drawable_obj.children_recursive if obj.type == "MESH" for group in obj.vertex_groups}
+    return all(place.get(b.name, i) == i for i, b in enumerate(armature_obj.data.bones) if b.name in used)
 
 
 def export_rdr_yft(frag_obj: bpy.types.Object, filepath: Optional[str]) -> bool:
@@ -236,6 +235,10 @@ def export_rdr_yft(frag_obj: bpy.types.Object, filepath: Optional[str]) -> bool:
 
     set_import_export_current_game(SollumzGame.RDR)
     export_settings = get_export_settings()
+
+    if frag_obj.type == "ARMATURE" and not any(c.sollum_type == SollumType.DRAWABLE for c in frag_obj.children):
+        from .rdr_skeleton_ui import save_skeleton    # a skeleton on its own: nothing else to export
+        return save_skeleton(frag_obj, filepath)
 
     frag = locate_fragment_objects(frag_obj)
     if frag is None:
@@ -260,6 +263,14 @@ def export_rdr_yft(frag_obj: bpy.types.Object, filepath: Optional[str]) -> bool:
         logger.error(f"Fragment '{frag_obj.name}' has no Sollumz materials!")
         return False
 
+    # --- skeleton: bones moved, added or removed in Blender ----------------------------------------------------------
+    skeleton = _patch_skeleton(root, frag.fragment)
+    if skeleton is None:
+        return False
+    bones_changed = [name for key in ("moved", "reparented", "added", "removed") for name in skeleton[key]]
+    keep_meshes = bool(skeleton["added"] or skeleton["removed"]) \
+        and not _skin_follows_file(frag.drawable, frag.fragment, root)
+
     # --- main drawable ---------------------------------------------------------------------------------------------
     drawable_xml = create_drawable_xml(
         frag.drawable, materials=materials, armature_obj=frag.fragment,
@@ -276,7 +287,11 @@ def export_rdr_yft(frag_obj: bpy.types.Object, filepath: Optional[str]) -> bool:
         drawable_xml.extra_skeletons = []
 
     new_main_el = drawable_xml.to_xml()
-    patch.patch_drawable_element(main_el, new_main_el, patch.MAIN_DRAWABLE_TAGS)
+    if keep_meshes:
+        logger.warning("Bones were added or removed under a skinned mesh: the file keeps its original meshes. "
+                       "Export your mesh edits before adding the bones.")
+    else:
+        patch.patch_drawable_element(main_el, new_main_el, patch.MAIN_DRAWABLE_TAGS)
 
     # fragment level bounding sphere follows the main drawable
     if drawable_xml.all_models:
@@ -311,8 +326,6 @@ def export_rdr_yft(frag_obj: bpy.types.Object, filepath: Optional[str]) -> bool:
         values, flags = _group_values(bone)
         changed_groups += 1 if patch.patch_group_item(item, values, flags) else 0
 
-    # --- skeleton: bones moved or rotated in Blender ------------------------------------------------------------
-    bones_changed = _patch_skeleton(root, frag.fragment)
     if bones_changed:
         logger.info(f"Exported {len(bones_changed)} edited bone(s): {', '.join(bones_changed[:8])}"
                     f"{'...' if len(bones_changed) > 8 else ''}")

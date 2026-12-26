@@ -5,6 +5,8 @@ simulation in the .yld). This module is what the user works with:
 - the cloth-driven area as a paint group (import already gives those vertices the bone weights
   their simulation has, so an item poses and can be weight painted);
 - bone weights painted on the mesh, copied to the simulation;
+- fit: the grid of the game item shaped most like a drawable, stretched and fitted onto it
+  (rdr_cloth_fit.py), with a check that the result does not split when the item walks;
 - cloth from scratch: a simulation mesh built from a painted part of any drawable;
 - transfer: the cloth of a similar game item (or .yld file) put on a drawable.
 
@@ -30,6 +32,7 @@ from .. import logger
 from ..lods import LODLevel
 from ..sollumz_helper import find_sollumz_parent
 from ..sollumz_properties import SollumType, SollumzGame
+from . import rdr_cloth_fit as fit
 from . import rdr_cloth_sim_build as build
 from .rdr_cloth_binding import (
     CLOTH_DRIVEN_ATTR,
@@ -304,6 +307,12 @@ def _work_file(name: str) -> str:
     return os.path.join(folder, f"{name}.yld.xml")
 
 
+def _plain_name(name: str) -> str:
+    """An object's name without Blender's .001."""
+    head, _, tail = name.rpartition(".")
+    return (head if head and tail.isdigit() else name).lower()
+
+
 def _retire_old_sim(drawable_obj):
     old = find_cloth_sim_for_drawable(drawable_obj)
     if old is None:
@@ -373,6 +382,15 @@ def create_cloth(context, drawable_obj, masks: dict, sim_verts: np.ndarray, sim_
         raise ValueError("no vertex would follow the cloth")
     head, _, tail = drawable_obj.name.rpartition(".")
     name = (head if head and tail.isdigit() else drawable_obj.name).lower()     # without Blender's .001
+    unnamed = name.endswith(".#dd")       # the source gave this drawable no name of its own
+    name = name.removesuffix(".#dd")      # a file format suffix, not part of the name the game looks up
+    file_name = name
+    dictionary = drawable_obj.parent
+    if dictionary is not None and dictionary.sollum_type == SollumType.DRAWABLE_DICTIONARY and len(
+            [c for c in dictionary.children_recursive if c.sollum_type == SollumType.DRAWABLE]) == 1:
+        file_name = _plain_name(dictionary.name)
+        if unnamed:                       # worn under the file's name: give it that name
+            name = drawable_obj.name = file_name
 
     donor.item.find("Name").text = name
     title = donor.controller.find("Name")
@@ -389,7 +407,7 @@ def create_cloth(context, drawable_obj, masks: dict, sim_verts: np.ndarray, sim_
     sim_obj["sz_rdr_cloth_sim"] = True
     sim_obj["sz_rdr_cloth_name"] = name
     sim_obj["sz_rdr_cloth_drawable"] = drawable_obj
-    sim_obj["sz_cloth_yld_path"] = _work_file(name)
+    sim_obj["sz_cloth_yld_path"] = _work_file(file_name)
 
     group = sim_obj.vertex_groups.new(name=build.PINNED_GROUP)
     rows = [int(i) for i in np.nonzero(pinned)[0]]
@@ -692,12 +710,193 @@ def transfer_cloth(context, drawable_obj, donor_source: str, fit: bool = True, r
                          f"the items are not similar enough, or try a larger reach")
 
     pinned = np.arange(sim.n) < sim.pinned
+    return create_cloth(context, drawable_obj, masks, verts, sim.tris, pinned, _donor_skin(donor, models), donor)
+
+
+def _donor_skin(donor: Donor, models: list) -> list:
+    """The donor's sim skinning as {bone group: weight} per point, by this drawable's bone names."""
+    sim = donor.sim
     by_tag = sim.skin_by_tag()
     armature = next((o.find_armature() for o in models if o.find_armature()), None)
     name_by_tag = {int(b.bone_properties.tag): b.name for b in armature.data.bones} if armature else {}
-    skin = [{name_by_tag.get(tag, f"BONE.#{tag}"): float(by_tag[i, k])
+    return [{name_by_tag.get(tag, f"BONE.#{tag}"): float(by_tag[i, k])
              for k, tag in enumerate(sim.bone_ids) if by_tag[i, k] > 0} for i in range(sim.n)]
-    return create_cloth(context, drawable_obj, masks, verts, sim.tris, pinned, skin, donor)
+
+
+# ---- fitted from the game item shaped most like it --------------------------------------------
+
+def _garment_parts(drawable_obj) -> list:
+    """[(object, high vertex positions, bool per vertex: not hanging off an arm)]."""
+    parts = []
+    for obj in drawable_models(drawable_obj):
+        if obj.sz_lods.get_lod(LODLevel.HIGH).mesh is not None:
+            obj.sz_lods.active_lod_level = LODLevel.HIGH        # vertex groups are per mesh
+        mesh = high_mesh(obj)
+        arms = {g.index for g in obj.vertex_groups if any(k in g.name.upper() for k in fit.ARM_BONES)}
+        free = np.ones(len(mesh.vertices), dtype=bool)
+        if arms:
+            for v in mesh.vertices:
+                total = sum(g.weight for g in v.groups)
+                if total > 0:
+                    free[v.index] = sum(g.weight for g in v.groups if g.group in arms) < total * 0.5
+        parts.append((obj, positions_of(mesh), free))
+    return parts
+
+
+def find_game_cloth(drawable_obj) -> list:
+    """The game items whose cloth is shaped most like this drawable, best first."""
+    for obj in drawable_models(drawable_obj):
+        apply_area(obj)
+    parts = _garment_parts(drawable_obj)
+    if not parts:
+        raise ValueError("select a drawable")
+    if not fit.shapes():
+        raise ValueError("the add-on's list of game cloth shapes is missing")
+    return fit.rank(np.concatenate([positions[free] for _, positions, free in parts]))
+
+
+def _plan_fit(parts: list, donor: Donor, only_painted: bool) -> tuple[np.ndarray, dict, float]:
+    """The donor's grid on this item: (positions, {object name: vertices to drive}, length factor)."""
+    sim = donor.sim
+    if not 0 < sim.pinned < sim.n:
+        raise ValueError(f"the cloth of '{donor.name}' does not hang from pinned points")
+    waist = fit.waist_of(sim.positions, sim.pinned)
+    painted = {obj.name: cloth_area(high_mesh(obj)) for obj, _, _ in parts}
+    if only_painted and not any(m.any() for m in painted.values()):
+        raise ValueError("paint the cloth area first (Paint Cloth Area)")
+    masks = {obj.name: (painted[obj.name] if only_painted else free) & (positions[:, 2] <= waist + fit.WAIST_SLACK)
+             for obj, positions, free in parts}
+    target = np.concatenate([positions[masks[obj.name]] for obj, positions, _ in parts])
+    if len(target) < 30:
+        raise ValueError(f"too little of this item hangs below where the cloth of '{donor.name}' starts")
+    factor = (waist - target[:, 2].min()) / (waist - sim.positions[:, 2].min())
+    if not fit.MIN_STRETCH <= factor <= fit.MAX_STRETCH:
+        raise ValueError(f"'{donor.name}' is too {'short' if factor > 1 else 'long'} for this item: pick another")
+
+    verts = fit.stretch(sim.positions, waist, factor)
+    verts = fit.fit_grid(verts, sim.tris, sim.pinned, target, _tree)
+    return fit.nudge_to_reach(verts, sim.tris, sim.pinned, target), masks, float(factor)
+
+
+def _planned_tear(parts: list, masks: dict, verts: np.ndarray, donor: Donor) -> dict:
+    """The tear check of a fit that has not been applied, binding the way create_cloth does. With a
+    skeleton the item is walked, run and turned; without one the cloth is only swung."""
+    from . import rdr_cloth_preview as preview
+
+    tris, meshes, bound = donor.sim.tris, [], []
+    for obj, positions, _ in parts:
+        mask, edges = masks[obj.name], edges_of(high_mesh(obj))
+        for _ in range(2):
+            if not mask.any():
+                break
+            points = positions[mask]
+            neighbors = mesh_point_neighbors(positions, edges, mask)
+            weights, indices, _ = compute_cloth_bindings(points, verts, tris, neighbors)
+            error = np.linalg.norm(reconstruct_bound_positions(weights, indices, verts) - points, axis=1)
+            if not (error > BINDING_LIMIT).any():
+                meshes.append((positions, edges, weights, indices, mask))
+                bound.append((obj, (mask, weights, indices)))
+                break
+            mask = mask.copy()
+            mask[np.nonzero(mask)[0][error > BINDING_LIMIT]] = False
+    armature = next((obj.find_armature() for obj, _, _ in parts if obj.find_armature()), None)
+    if armature is None or not bound:
+        return fit.tear_check(meshes, verts, donor.sim.pinned)
+    skeleton = preview.Skeleton(armature)
+    into = np.array(armature.matrix_world.inverted() @ bound[0][0].matrix_world)      # the sim's space
+    cloth = preview.donor_cloth(donor, verts @ into[:3, :3].T + into[:3, 3], skeleton, armature)
+    moving = [preview.Mesh(obj, skeleton, armature, None, tris, True, binding) for obj, binding in bound]
+    return preview.pull_apart(skeleton, cloth, moving)
+
+
+def _best_donor(parts: list, names: list, only_painted: bool) -> str:
+    """The first of these game items whose fitted cloth does not tear, else the one that tears least."""
+    from ..ydd import rdr_game_cloth
+
+    copies = rdr_game_cloth._index().get("ylds", {})
+    rdr_game_cloth._fetch([c for name in names for c in copies.get(name, [])])     # one run of the tool
+    best, problem = None, None
+    for name in names:
+        try:
+            donor = load_donor(name)
+            verts, masks, _ = _plan_fit(parts, donor, only_painted)
+        except ValueError as e:
+            problem = e
+            continue
+        tear = _planned_tear(parts, masks, verts, donor)
+        logger.info(f"Cloth fit: '{name}' splits {tear['torn']} edges, worst {tear['worst'] * 100:.1f} cm")
+        score = (tear["torn"], tear["worst"])
+        if best is None or score < best[0]:
+            best = (score, name)
+        if not tear["torn"]:
+            break
+    if best is None:
+        raise problem
+    return best[1]
+
+
+def fit_game_cloth(context, drawable_obj, donor_source: str = "", only_painted: bool = False) -> dict:
+    matches = None
+    if not donor_source:
+        matches = find_game_cloth(drawable_obj)
+        if not matches:
+            raise ValueError("no game cloth is shaped like this item; try Transfer Cloth From Item")
+    for obj in drawable_models(drawable_obj):
+        apply_area(obj)
+    parts = _garment_parts(drawable_obj)
+    if matches:
+        donor_source = _best_donor(parts, [m["name"] for m in matches[:5]], only_painted)
+    donor = load_donor(donor_source)
+    sim = donor.sim
+    verts, masks, factor = _plan_fit(parts, donor, only_painted)
+    models = drawable_models(drawable_obj)
+    pinned = np.arange(sim.n) < sim.pinned
+    result = create_cloth(context, drawable_obj, masks, verts, sim.tris, pinned, _donor_skin(donor, models), donor)
+    result["stretch"] = factor
+    result.update(check_cloth_tearing(drawable_obj))
+    return result
+
+
+def check_cloth_tearing(drawable_obj) -> dict:
+    """Walk, run and turn the item and count the mesh edges that come apart. Without a skeleton (or
+    the data to simulate) the cloth is only swung."""
+    sim_obj = find_cloth_sim_for_drawable(drawable_obj)
+    if sim_obj is None or sim_obj.type != "MESH":
+        raise ValueError("this item has no cloth")
+    pinned = int(sim_obj.get("sz_cloth_pinned_count", 0))
+    if not pinned:
+        ctrl = build.template_controller(sim_obj)
+        pinned = build.OldSim(ctrl).pinned if ctrl is not None else 0
+    verts = build.sim_positions(sim_obj)
+    if not 0 < pinned < len(verts):
+        raise ValueError("the simulation mesh has no pinned points to swing from")
+    tris = build.mesh_triangles(sim_obj.data)
+    meshes = []
+    for obj in drawable_models(drawable_obj):
+        apply_area(obj)
+        mesh = high_mesh(obj)
+        mask = cloth_area(mesh)
+        if not mask.any():
+            continue
+        positions, edges = positions_of(mesh), edges_of(mesh)
+        neighbors = mesh_point_neighbors(positions, edges, mask)
+        weights, indices, _ = compute_cloth_bindings(positions[mask], verts, tris, neighbors)
+        meshes.append((positions, edges, weights, indices, mask))
+    if not meshes:
+        raise ValueError("no vertex follows the cloth")
+    from . import rdr_cloth_preview as preview
+
+    models = drawable_models(drawable_obj)
+    armature = next((o.find_armature() for o in models if o.find_armature()), None)
+    if armature is not None:
+        try:
+            skeleton = preview.Skeleton(armature)
+            cloth = preview.load_cloth(sim_obj, skeleton, armature)
+            moving = [preview.Mesh(o, skeleton, armature, cloth.rest, tris, True) for o in models]
+            return preview.pull_apart(skeleton, cloth, moving)
+        except ValueError as e:
+            logger.warning(f"Cloth: cannot simulate the movement ({e}), only swinging it")
+    return fit.tear_check(meshes, verts, pinned)
 
 
 # --------------------------------------------------------------------------------------------
@@ -842,6 +1041,85 @@ class SOLLUMZ_OT_rdr_cloth_transfer(_DrawableOperator, Operator):
             self.report({"ERROR"}, f"Cloth: {e}")
             return {"CANCELLED"}
         self.report({"WARNING" if result["unreachable"] or result["shaderless"] else "INFO"}, _summary(result))
+        return {"FINISHED"}
+
+
+_match_enum: list = []       # Blender needs the strings of a dynamic enum to stay referenced
+
+
+def _match_items(self, context):
+    return _match_enum or [("NONE", "Nothing found", "")]
+
+
+def _tear_text(result: dict) -> str:
+    if not result["torn"]:
+        return "tear check passed"
+    return (f"tear check: {result['torn']} edges split when it moves (worst {result['worst'] * 100:.0f} cm), "
+            f"watch the Movement Preview and try another game item")
+
+
+class SOLLUMZ_OT_rdr_cloth_fit(_DrawableOperator, Operator):
+    bl_idname = "sollumz.rdr_cloth_fit"
+    bl_label = "Fit Cloth From The Game"
+    bl_description = ("Give this item the cloth of the game item shaped most like it, stretched to its length "
+                      "and fitted on, then check that it does not tear")
+    bl_options = {"REGISTER", "UNDO"}
+
+    match: EnumProperty(name="Game Item", items=_match_items,
+                        description="Game cloth shaped like this item, the closest first")
+    donor: StringProperty(name="Or This One", search=_search_names, search_options={"SUGGESTION"},
+                          description="Use this game item (or .yld file) instead of the list above")
+    only_painted: BoolProperty(name="Only The Painted Area", default=False,
+                               description="Make only the painted cloth area follow the cloth, instead of "
+                                           "everything that hangs below the waist")
+
+    def invoke(self, context, event):
+        context.window.cursor_set("WAIT")
+        try:
+            matches = find_game_cloth(drawable_of(context.active_object))
+        except ValueError as e:
+            self.report({"ERROR"}, f"Cloth: {e}")
+            return {"CANCELLED"}
+        finally:
+            context.window.cursor_set("DEFAULT")
+        _match_enum[:] = [("BEST", "Best: try the closest ones",
+                           "Try the closest items in turn and keep the first that does not tear")] if matches else []
+        _match_enum.extend((m["name"], f"{m['name']}  ({m['cover']:.0%} covered)",
+                            f"{m['points']} simulation points, length x{m['stretch']:.2f}") for m in matches)
+        if matches:
+            self.match = "BEST"
+        return context.window_manager.invoke_props_dialog(self, width=460)
+
+    def execute(self, context):
+        if context.active_object.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        source = self.donor.strip()
+        if not source and self.properties.is_property_set("match") and self.match not in ("NONE", "BEST"):
+            source = self.match
+        try:
+            result = fit_game_cloth(context, drawable_of(context.active_object), source, self.only_painted)
+        except ValueError as e:
+            self.report({"ERROR"}, f"Cloth: {e}")
+            return {"CANCELLED"}
+        level = "WARNING" if result["torn"] or result["unreachable"] or result["shaderless"] else "INFO"
+        self.report({level}, f"{_summary(result)}; {_tear_text(result)}")
+        return {"FINISHED"}
+
+
+class SOLLUMZ_OT_rdr_cloth_tear_check(_DrawableOperator, Operator):
+    bl_idname = "sollumz.rdr_cloth_tear_check"
+    bl_label = "Check Cloth For Tearing"
+    bl_description = "Walk, run and turn the item and see whether the mesh comes apart, as it would in game"
+
+    def execute(self, context):
+        if context.active_object.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        try:
+            result = check_cloth_tearing(drawable_of(context.active_object))
+        except ValueError as e:
+            self.report({"ERROR"}, f"Cloth: {e}")
+            return {"CANCELLED"}
+        self.report({"WARNING" if result["torn"] else "INFO"}, f"Cloth: {_tear_text(result)}")
         return {"FINISHED"}
 
 
@@ -1001,9 +1279,14 @@ class SOLLUMZ_PT_rdr_cloth_tools(Panel):
         self.layout.label(text="", icon="MATCLOTH")
 
     def draw(self, context):
+        from . import rdr_cloth_preview
+
         layout = self.layout
         obj = context.active_object
         drawable = drawable_of(obj)
+        if rdr_cloth_preview.is_playing():          # keep Stop in reach whatever is selected
+            rdr_cloth_preview.draw(layout, context)
+            return
         if drawable is None:
             layout.label(text="Select a drawable or one of its meshes")
             return
@@ -1032,7 +1315,11 @@ class SOLLUMZ_PT_rdr_cloth_tools(Panel):
         col.operator(SOLLUMZ_OT_rdr_cloth_paint_area.bl_idname, icon="BRUSH_DATA")
         col.operator(SOLLUMZ_OT_rdr_cloth_apply_area.bl_idname, icon="CHECKMARK")
         col = layout.column(align=True)
-        col.operator(SOLLUMZ_OT_rdr_cloth_create.bl_idname, icon="ADD")
+        col.operator(SOLLUMZ_OT_rdr_cloth_fit.bl_idname, icon="MOD_CLOTH")
         col.operator(SOLLUMZ_OT_rdr_cloth_transfer.bl_idname, icon="PASTEDOWN")
+        col.operator(SOLLUMZ_OT_rdr_cloth_create.bl_idname, text="Make Cloth From Scratch", icon="ADD")
+        if sim is not None:
+            layout.operator(SOLLUMZ_OT_rdr_cloth_tear_check.bl_idname, icon="VIEWZOOM")
+            rdr_cloth_preview.draw(layout, context)
         col = layout.column(align=True)
         col.operator(SOLLUMZ_OT_rdr_cloth_sim_weights.bl_idname, icon="MOD_VERTEX_WEIGHT")
