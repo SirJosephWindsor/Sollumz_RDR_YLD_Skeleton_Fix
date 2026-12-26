@@ -25,7 +25,9 @@ class SOLLUMZ_PT_rdr_fork(_Sidebar, Panel):
         self.layout.label(text="", icon="SOLO_ON")
 
     def draw(self, context):
-        pass
+        from . import rdr_fork_update
+
+        rdr_fork_update.draw(self.layout, context)
 
 
 class SOLLUMZ_PT_rdr_fork_tools(_Sidebar, Panel):

@@ -134,6 +134,10 @@ Everything new lives in one place. Press **N** in the 3D view, open **Sollumz To
 
 This replaces an existing Sollumz RDR (Development) install that was made the same way, and your settings are kept. If you installed it any other way, remove that one first so the two don't clash.
 
+## Updating a zip install
+
+Open **Sir Joseph's Fork Options** and click **Check for Updates**. If there is a newer version, one click installs it over yours and keeps your settings. Blender's **Allow Online Access** has to be on.
+
 ## Automatic updates
 
 Add this repository to Blender once, instead of installing the zip, and new releases show up inside Blender.

@@ -19,6 +19,7 @@ copyright = ["2020-2025 Skylumz, Colton and alexguirre"]
 [permissions]
 files = "Import/export CodeWalker XML files and save/load presets"
 clipboard = "Copy/paste location and rotation of objects"
+network = "Check GitHub for a newer version and download it"
 
 
 [build]
