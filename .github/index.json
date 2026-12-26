@@ -7,7 +7,7 @@
       "id": "sollumz_rdr_dev",
       "name": "Sollumz RDR (Sir Joseph's Fork)",
       "tagline": "Experimental fork with Red Dead Redemption 2 support",
-      "version": "2.7.2-sirjoseph.17",
+      "version": "2.7.2-sirjoseph.18",
       "type": "add-on",
       "maintainer": "Sir Joseph (fork); ultrahacx, alexguirre (Sollumz RDR)",
       "license": [
@@ -25,9 +25,9 @@
       "tags": [
         "Import-Export"
       ],
-      "archive_url": "https://github.com/SirJosephWindsor/Sollumz_RDR_YLD_Skeleton_Fix/releases/download/v2.7.2-sirjoseph.17/Sir.Joseph.s.Sollumz.RDR.1.7.zip",
-      "archive_size": 5720612,
-      "archive_hash": "sha256:4d371acedcecb55d120bb3b137f2cc5d3f00c37778fa4fc3dab31f244da75ec6"
+      "archive_url": "https://github.com/SirJosephWindsor/Sollumz_RDR_YLD_Skeleton_Fix/releases/download/v2.7.2-sirjoseph.18/Sir.Joseph.s.Sollumz.RDR.1.18.zip",
+      "archive_size": 6263119,
+      "archive_hash": "sha256:e44dba61d9b7c3c616faa137d9a64ed6e3fb619f1cc1adffd1fd6b1e1ced80af"
     }
   ]
 }
