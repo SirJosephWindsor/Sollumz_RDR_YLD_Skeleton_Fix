@@ -7,6 +7,7 @@ Two kinds of armature:
 - any other ped armature (an outfit, say) only gives its weapon positions, which are written into
   the meta_base skeleton chosen when saving.
 """
+import copy
 import os
 import re
 from typing import Optional
@@ -27,6 +28,7 @@ from . import rdr_frag_patch as patch
 from . import rdr_skeleton as sk
 from .yftexport_rdr import SOURCE_PATH_PROP, TEMPLATE_PROP, find_template
 
+GAME_MOST_BONES = 793                       # meta_base_cs_mp_cripps, the game's largest skeleton
 BASE_PROP = "sz_skel_base"                  # built-in skeleton the armature goes with
 FLAGS_PROP = "sz_skel_flags"                # on a bone copied from another skeleton
 UNK_PROP = "sz_skel_transform_unk"
@@ -176,11 +178,31 @@ def match(arm, template: list) -> tuple[dict, list, list]:
     return matched, rest, renamed
 
 
+def repair_placeholder(root: ET.Element) -> bool:
+    """Add-on versions up to 1.18 rebuilt a skeleton file's placeholder square when the fragment was exported,
+    which broke it. Put the game's own back (it is the same in every meta_base). True if it had to."""
+    drawable = root.find("Drawable")
+    maps = [(m.findtext("BoneMapping") or "").split() for m in drawable.findall("LodHigh/Models/Item")]
+    if maps == [["0"]] and all(drawable.find(tag) is None for tag in ("LodMed", "LodLow", "LodVeryLow")):
+        return False
+    data = library.load_skeleton_xml("meta_base_male")
+    good = patch.parse_template(data).find("Drawable")
+    for tag in ("ShaderGroup", "FlagsHigh", "FlagsMed", "FlagsLow", "FlagsVlow", "LodHigh", "LodMed", "LodLow",
+                "LodVeryLow"):
+        new = good.find(tag)
+        if new is not None:
+            patch.replace_child(drawable, copy.deepcopy(new))
+        elif drawable.find(tag) is not None:
+            drawable.remove(drawable.find(tag))
+    return True
+
+
 def write_skeleton(root: ET.Element, arm, pose: bool = True) -> dict:
     """Write the armature's edits into the parsed skeleton file. pose: bones moved in pose mode
     count too. Returns rdr_skeleton.apply_edits' report; raises ValueError."""
     template = sk.bones(root)
     moved, added, removed, reparented = {}, [], set(), {}
+    repaired = patch.is_skeleton_only(root) and repair_placeholder(root)
 
     if not is_full(arm):
         by_name = {name: i for i, name in enumerate(sk.base_names([b.name for b in template]))}
@@ -192,7 +214,7 @@ def write_skeleton(root: ET.Element, arm, pose: bool = True) -> dict:
             local = Matrix.LocRotScale(Vector(bone.position), Quaternion(bone.rotation).normalized(), None)
             moved[index] = _values(local @ _basis(pose_bone), bone.rotation)
         report = sk.apply_edits(root, moved=moved)
-        report["renamed"] = []
+        report.update(renamed=[], repaired=repaired, bones=len(template))
         return report
 
     matched, new, renamed = match(arm, template)
@@ -236,7 +258,7 @@ def write_skeleton(root: ET.Element, arm, pose: bool = True) -> dict:
     report = sk.apply_edits(root, moved=moved, added=added, removed=removed, reparented=reparented)
     for bone in new:
         bone.bone_properties.tag = sk.tag_for(bone.name)
-    report["renamed"] = renamed
+    report.update(renamed=renamed, repaired=repaired, bones=len(patch.skeleton_bone_items(root)))
     return report
 
 
@@ -244,7 +266,13 @@ def summary(report: dict) -> str:
     parts = [f"{len(report[key])} {word}" for key, word in
              (("moved", "moved"), ("added", "added"), ("reparented", "re-parented"), ("removed", "removed"))
              if report[key]]
-    return ", ".join(parts) or "no changes"
+    text = ", ".join(parts) or "no changes"
+    if report["repaired"]:
+        text += "; the placeholder mesh an earlier export broke is repaired"
+    if report["added"] and report["bones"] > GAME_MOST_BONES:
+        text += (f". {report['bones']} bones is more than any skeleton in the game has ({GAME_MOST_BONES}), "
+                 f"the game may not load it")
+    return text
 
 
 def save_skeleton(arm, filepath: Optional[str], base: str = "", operator=None) -> bool:
@@ -904,7 +932,7 @@ class SOLLUMZ_PT_rdr_skeleton_edit(_Sidebar, Panel):
             return
         col = layout.column(align=True)
         col.label(text="Move or turn bones in Edit or Pose Mode.")
-        col.label(text="New bones go at the end of the file.")
+        col.label(text="Keep the bone count near the game's.")
         col.label(text="Renaming a bone is not saved.")
         active = arm.data.bones.active
         if active is not None:

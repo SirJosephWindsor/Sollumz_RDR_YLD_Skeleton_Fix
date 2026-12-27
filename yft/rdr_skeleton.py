@@ -2,13 +2,17 @@
 
 What holds in every meta_base of the game, and is kept here:
 - a bone's <Index> is its position; its parent comes before it
+- a bone's children, and theirs, follow it directly in one block
 - <NextSiblingIndex> is the next bone with the same parent (-1 for the last one)
-- <LastSiblingIndex> is the first bone after its own children; the root's is the bone count
+- <LastSiblingIndex> is the first bone after that block; the root's is the bone count
 - <BoneTransforms> has one (identity) matrix per bone
 - a bone's <Tag> is a hash of its name (SKEL_ROOT is 0); vanilla skeletons repeat a few names
 
-Bones keep their indices: new ones go at the end (parents before children), and only bones at the
-very end can be removed, so nothing that refers to a bone by position changes meaning.
+In a skeleton-only file (the meta_base ones) added and re-parented bones are filed inside their
+parent's block and the bones after them move up: the game, clothing and animations find bones by
+tag (SKEL_Head is number 197 in one game skeleton and 92 in another). In a fragment with real
+meshes, which point at bones by number, new bones go at the end instead. Only bones at the very end
+can be removed.
 """
 import copy
 import re
@@ -156,6 +160,46 @@ def _ordered(added: list[NewBone]) -> list[NewBone]:
     return out
 
 
+def _depth_first(root: ET.Element, last: set):
+    """Put every bone's children straight after it, as in the game's files, and renumber. last: items
+    that go after their new siblings (re-parented ones)."""
+    skeleton = root.find("Drawable/Skeleton/Bones")
+    items = list(skeleton)
+    parents = [_value(item, "ParentIndex") for item in items]
+    children: dict = {}
+    for i, parent in enumerate(parents):
+        children.setdefault(parent, []).append(i)
+    for kids in children.values():
+        kids.sort(key=lambda i: (items[i] in last, i))
+    order, stack = [], children.get(-1, [])[::-1]
+    while stack:
+        i = stack.pop()
+        order.append(i)
+        stack.extend(reversed(children.get(i, [])))
+    if len(order) != len(items):
+        raise ValueError("Some bones are each other's parents")
+
+    size = [1] * len(items)
+    for i in reversed(order):
+        if parents[i] >= 0:
+            size[parents[i]] += size[i]
+    place = {old: new for new, old in enumerate(order)}
+    after = {here: following for kids in children.values() for here, following in zip(kids, kids[1:])}
+    for old, new in place.items():
+        _set_value(items[old], "Index", new)
+        _set_value(items[old], "ParentIndex", place.get(parents[old], -1))
+        _set_value(items[old], "NextSiblingIndex", place.get(after.get(old), -1))
+        _set_value(items[old], "LastSiblingIndex", new + size[old])
+
+    for container in (skeleton, root.find("BoneTransforms")):
+        if container is None or len(container) != len(items):
+            continue
+        entries, tails = list(container), [entry.tail for entry in container]
+        container[:] = [entries[old] for old in order]
+        for entry, tail in zip(container, tails):
+            entry.tail = tail
+
+
 def apply_edits(root: ET.Element, moved: dict = None, added: list = None, removed: set = None,
                 reparented: dict = None) -> dict:
     """Change the skeleton of a parsed fragment in place.
@@ -170,6 +214,8 @@ def apply_edits(root: ET.Element, moved: dict = None, added: list = None, remove
         raise ValueError("This file has no skeleton")
     items = list(skeleton)
     before = bones(root)
+    ordered = patch.is_skeleton_only(root)
+    moved_under = {items[i] for i in reparented}
     report = {"moved": [], "added": [], "reparented": [], "removed": [], "kept": []}
 
     for index, (position, rotation) in moved.items():
@@ -177,7 +223,7 @@ def apply_edits(root: ET.Element, moved: dict = None, added: list = None, remove
         report["moved"].append(before[index].name)
 
     for index, parent in reparented.items():
-        if not 0 <= parent < index:
+        if not 0 <= parent < (len(items) if ordered else index) or parent == index:
             raise ValueError(f"'{before[index].name}' cannot hang from a bone that comes after it in the file")
         old = _value(items[index], "ParentIndex")
         _set_value(items[index], "ParentIndex", parent)
@@ -253,6 +299,8 @@ def apply_edits(root: ET.Element, moved: dict = None, added: list = None, remove
                 end[parent] = max(end.get(parent, parent + 1), end[index])
 
     _set_value(items[0], "LastSiblingIndex", len(items))
+    if ordered and (report["added"] or report["reparented"]):
+        _depth_first(root, moved_under)
     return report
 
 
@@ -280,6 +328,17 @@ def check(root: ET.Element) -> list[str]:
             problems.append(f"{name}: NextSiblingIndex does not lead to a later sibling")
         if not i < _value(item, "LastSiblingIndex") <= count:
             problems.append(f"{name}: LastSiblingIndex is out of range")
+    if patch.is_skeleton_only(root):
+        below: list = [set() for _ in items]
+        for i in range(count - 1, 0, -1):
+            if 0 <= parents[i] < i:
+                below[parents[i]] |= below[i] | {i}
+        for i, item in enumerate(items):
+            end = i + 1 + len(below[i])
+            if below[i] != set(range(i + 1, end)):
+                problems.append(f"{item.findtext('Name')}: its child bones are not in one block after it")
+            elif _value(item, "LastSiblingIndex") != end:
+                problems.append(f"{item.findtext('Name')}: LastSiblingIndex does not end its block")
     return problems
 
 

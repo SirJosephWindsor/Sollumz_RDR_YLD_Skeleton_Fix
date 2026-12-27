@@ -226,6 +226,16 @@ def skeleton_bone_items(root: ET.Element) -> list[ET.Element]:
     return root.findall("Drawable/Skeleton/Bones/Item")
 
 
+def is_skeleton_only(root: ET.Element) -> bool:
+    """A meta_base style fragment: the skeleton is the content, the drawable a 25 m placeholder square with the
+    "default" shader. All of the game's 437 meta_base files are built this way, and the square must stay as it is."""
+    shaders = [s.findtext("Name") for s in root.findall("Drawable/ShaderGroup/Shaders/Item")]
+    low, high = root.find("Drawable/BoundingBoxMin"), root.find("Drawable/BoundingBoxMax")
+    if not shaders or any(name != "default" for name in shaders) or low is None or high is None:
+        return False
+    return [float(e.get(c)) for e in (low, high) for c in "xy"] == [-12.5, -12.5, 12.5, 12.5]
+
+
 def bone_rest(item: ET.Element) -> tuple[int, int, tuple[float, float, float], tuple[float, float, float, float]]:
     """(tag, parent index, position xyz, rotation wxyz) of a skeleton bone."""
     pos, rot = item.find("Position"), item.find("Rotation")

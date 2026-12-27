@@ -8,8 +8,11 @@ Blender is replaced:
 - main drawable: shader group (materials), models for every LOD, extents
 - physics child drawables (e.g. the lid of a pocket watch): models for every LOD, extents
 - physics group values (strength, joint stiffness, soft angles, flags, scales...) of bones that already had a group
-- the skeleton (see rdr_skeleton.py): bones moved or rotated in edit mode, bones added (they go at the end of the
-  file), bones given another parent, and bones deleted from the end of the file; untouched bones stay as they were
+- the skeleton (see rdr_skeleton.py): bones moved or rotated in edit mode, bones added, bones given another
+  parent, and bones deleted from the end of the file; untouched bones stay as they were
+
+A skeleton-only fragment (meta_base_*) has a placeholder mesh that is never re-exported: only its skeleton (with
+pose mode moves, such as the gun positions) and physics group values are written.
 
 NOT exported (kept from the template): renaming bones, bone flags of existing bones, joint limits, collision bounds,
 physics children layout/masses, glass windows. Adding/removing physics children is not supported.
@@ -196,17 +199,17 @@ def _group_values(bone: bpy.types.Bone) -> tuple[dict[str, float], list[bool]]:
     return values, [bool(f) for f in props.flags]
 
 
-def _patch_skeleton(root: ET.Element, armature_obj: bpy.types.Object) -> Optional[dict]:
+def _patch_skeleton(root: ET.Element, armature_obj: bpy.types.Object, pose: bool) -> Optional[dict]:
     """Write the skeleton as edited in Blender (moved, added, re-parented, removed bones) into the
     template. Returns what changed, by bone name; None when the edits cannot be written."""
-    from .rdr_skeleton_ui import write_skeleton
+    from .rdr_skeleton_ui import summary, write_skeleton
 
-    nothing = {"moved": [], "added": [], "reparented": [], "removed": []}
+    nothing = {"moved": [], "added": [], "reparented": [], "removed": [], "repaired": False}
     if armature_obj is None or armature_obj.type != "ARMATURE" or not patch.skeleton_bone_items(root):
         return nothing
     before = sk.check(root)
     try:
-        report = write_skeleton(root, armature_obj, pose=False)
+        report = write_skeleton(root, armature_obj, pose=pose)
     except ValueError as error:
         logger.error(f"The skeleton cannot be exported: {error}")
         return None
@@ -218,7 +221,24 @@ def _patch_skeleton(root: ET.Element, armature_obj: bpy.types.Object) -> Optiona
         logger.warning(f"Bone '{name}' was deleted in Blender but is kept in the file: {why}.")
     for was, now in report["renamed"]:
         logger.warning(f"Bone '{was}' keeps its name in the file: renaming to '{now}' is not exported.")
+    if pose:
+        logger.info(f"Skeleton: {summary(report)}")
     return report
+
+
+def _patch_groups(root: ET.Element, frag_obj: bpy.types.Object) -> int:
+    """Write the physics group values of bones that already have a group. Returns how many changed."""
+    group_items = patch.find_group_items(root)
+    changed = 0
+    for bone in frag_obj.data.bones:
+        if not bone.sollumz_use_physics:
+            continue
+        item = group_items.get(bone.name.lower())
+        if item is None:
+            continue  # creating new physics groups is not supported
+        values, flags = _group_values(bone)
+        changed += 1 if patch.patch_group_item(item, values, flags) else 0
+    return changed
 
 
 def _skin_follows_file(drawable_obj: bpy.types.Object, armature_obj: bpy.types.Object, root: ET.Element) -> bool:
@@ -258,18 +278,34 @@ def export_rdr_yft(frag_obj: bpy.types.Object, filepath: Optional[str]) -> bool:
         logger.error("The template fragment has no <Drawable> element, is it a valid RDR2 fragment?")
         return False
 
-    materials = get_sollumz_materials(frag_obj)
-    if not materials:
+    skeleton_only = patch.is_skeleton_only(root)
+    materials = [] if skeleton_only else get_sollumz_materials(frag_obj)
+    if not skeleton_only and not materials:
         logger.error(f"Fragment '{frag_obj.name}' has no Sollumz materials!")
         return False
 
     # --- skeleton: bones moved, added or removed in Blender ----------------------------------------------------------
-    skeleton = _patch_skeleton(root, frag.fragment)
+    pose = False
+    if skeleton_only and frag.fragment.type == "ARMATURE":
+        from .rdr_skeleton_ui import busy
+        why = busy(frag.fragment)
+        if why:
+            logger.warning(f"Pose mode moves are not exported. {why}.")
+        pose = not why
+    skeleton = _patch_skeleton(root, frag.fragment, pose)
     if skeleton is None:
         return False
     bones_changed = [name for key in ("moved", "reparented", "added", "removed") for name in skeleton[key]]
     keep_meshes = bool(skeleton["added"] or skeleton["removed"]) \
         and not _skin_follows_file(frag.drawable, frag.fragment, root)
+
+    if skeleton_only:       # meta_base: the placeholder mesh stays the game's
+        _patch_groups(root, frag_obj)
+        if filepath:
+            indent(root)
+            ET.ElementTree(root).write(filepath, encoding="UTF-8", xml_declaration=True)
+            logger.info(f"Exported RDR2 skeleton '{filepath}' ({len(bones_changed)} bone(s) edited).")
+        return True
 
     # --- main drawable ---------------------------------------------------------------------------------------------
     drawable_xml = create_drawable_xml(
@@ -314,17 +350,7 @@ def export_rdr_yft(frag_obj: bpy.types.Object, filepath: Optional[str]) -> bool:
         child_xml = _create_child_drawable_xml(objs, materials)
         patch.patch_drawable_element(item, child_xml.to_xml(), patch.CHILD_DRAWABLE_TAGS)
 
-    # --- physics group values ---------------------------------------------------------------------------------------
-    group_items = patch.find_group_items(root)
-    changed_groups = 0
-    for bone in frag_obj.data.bones:
-        if not bone.sollumz_use_physics:
-            continue
-        item = group_items.get(bone.name.lower())
-        if item is None:
-            continue  # creating new physics groups is not supported
-        values, flags = _group_values(bone)
-        changed_groups += 1 if patch.patch_group_item(item, values, flags) else 0
+    changed_groups = _patch_groups(root, frag_obj)
 
     if bones_changed:
         logger.info(f"Exported {len(bones_changed)} edited bone(s): {', '.join(bones_changed[:8])}"
