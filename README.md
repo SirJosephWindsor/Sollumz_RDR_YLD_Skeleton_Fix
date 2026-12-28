@@ -44,6 +44,7 @@ Everything new lives in one place. Press **N** in the 3D view, open **Sollumz To
 | [**Cloth physics**](#cloth-physics-yld) | Fit, preview, edit or transfer YLD cloth |
 | [**Faces, bodies and hats**](#faces-bodies-and-hats) | Live expression sliders, YMT friendly |
 | [**Animations**](#animations) | Play, create and retarget YCD animations |
+| [**Skeletons and gun positions**](#skeletons-and-gun-positions) | Move holsters, edit `meta_base` skeletons |
 | [**Guns**](#guns) | Swap parts or put your own gun in |
 | [**World and export**](#world-and-export) | Navmeshes, YTYP, fragments and an export check |
 
@@ -101,8 +102,10 @@ Everything new lives in one place. Press **N** in the 3D view, open **Sollumz To
 
 ### Skeletons and gun positions
 
+![Skeleton and Gun Positions](.github/images/skeleton.jpg)
+
+- **Gun positions:** see where revolvers, long arms, bows, knives, lanterns and satchels sit on your ped, drag or type them into place, and mirror them to the other side.
 - **Skeleton editor:** load any of the game's `meta_base` skeletons or your own `.yft.xml`, no drawable needed. Add bones or copy missing ones from another skeleton, then save.
-- **Gun positions:** move where revolvers, long arms, bows, knives, lanterns and satchels sit on the body, and mirror them to the other side.
 
 ### Guns
 
@@ -136,35 +139,15 @@ This replaces an existing Sollumz RDR (Development) install that was made the sa
 
 ## Updates
 
-There are two ways to get new versions. You only need one.
+The add-on updates itself from this page, one click and your settings are kept.
 
-| | Check for Updates button | Blender repository |
-|---|---|---|
-| Setup | None, just install the zip | Add one address to Blender, once |
-| Finding out | You click the button | Blender tells you when it starts |
-| Updating | One click in the add-on | One click in Get Extensions |
+1. In the 3D viewport press **N**, open the **Sollumz Tools** tab, then **Sir Joseph's Fork Options**.
+2. Click **Check for Updates**.
+3. If there is a newer version, click **Update to …**, then restart Blender.
 
-Both keep your settings and need Blender's **Allow Online Access**.
-
-### Option 1: the button (zip installs)
-
-In the 3D viewport press **N**, open the **Sollumz Tools** tab, then **Sir Joseph's Fork Options** and click **Check for Updates**. If there is a newer version, a second button installs it over yours. Restart Blender afterwards.
+Blender's **Allow Online Access** has to be on (**Edit → Preferences → System → Network**).
 
 The button came with 1.18. On an older version, install the latest zip by hand once.
-
-### Option 2: the Blender repository
-
-1. In Blender: **Edit → Preferences → Get Extensions**. Allow online access if Blender asks.
-2. Open **Repositories** at the top right, click **+**, then **Add Remote Repository**.
-3. Paste this address and tick **Check for Updates on Startup**:
-
-   ```
-   https://raw.githubusercontent.com/SirJosephWindsor/Sollumz_RDR_YLD_Skeleton_Fix/sirjoseph/.github/index.json
-   ```
-
-4. Find **Sollumz RDR** in the list and click **Install**. From then on, updating is one click.
-
-Already installed from a zip? Uninstall that copy first.
 
 ## Credits
 
