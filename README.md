@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="https://staticdelivery.nexusmods.com/mods/3024/images/9845/9845-1791583487-1853402975.png" alt="Sir Joseph's Sollumz RDR">
+  <img src="https://staticdelivery.nexusmods.com/mods/3024/images/9845/9845-1791583487-1853402975.png" alt="Sir Joseph's Ultimate Sollumz RDR">
 </p>
 
-<h1 align="center">Sir Joseph's Sollumz RDR</h1>
+<h1 align="center">Sir Joseph's Ultimate Sollumz RDR</h1>
 
 <p align="center">
   <b>A Blender add-on for RDR2 modding.</b><br>
@@ -17,11 +17,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/SirJosephWindsor/Sollumz_RDR_YLD_Skeleton_Fix/releases"><img src="https://img.shields.io/github/downloads/SirJosephWindsor/Sollumz_RDR_YLD_Skeleton_Fix/total?style=for-the-badge&label=Downloads&color=2ea043" alt="Downloads"></a>
+  <a href="https://github.com/SirJosephWindsor/Ultimate_Sollumz_RDR_YLD_Skeleton_Fix/releases"><img src="https://img.shields.io/github/downloads/SirJosephWindsor/Ultimate_Sollumz_RDR_YLD_Skeleton_Fix/total?style=for-the-badge&label=Downloads&color=2ea043" alt="Downloads"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/SirJosephWindsor/Sollumz_RDR_YLD_Skeleton_Fix/releases/latest"><b>⬇ Download</b></a> ·
+  <a href="https://github.com/SirJosephWindsor/Ultimate_Sollumz_RDR_YLD_Skeleton_Fix/releases/latest"><b>⬇ Download</b></a> ·
   <a href="#install"><b>Install</b></a> ·
   <a href="#updates"><b>Updates</b></a> ·
   <a href="#features"><b>Features</b></a> ·
@@ -155,7 +155,7 @@ Everything new lives in one place. Press **N** in the 3D view, open **Sollumz To
 
 ## Install
 
-1. Download the `.zip` from the [latest release](https://github.com/SirJosephWindsor/Sollumz_RDR_YLD_Skeleton_Fix/releases/latest). Don't unpack it.
+1. Download the `.zip` from the [latest release](https://github.com/SirJosephWindsor/Ultimate_Sollumz_RDR_YLD_Skeleton_Fix/releases/latest). Don't unpack it.
 2. In Blender: **Edit → Preferences → Get Extensions**.
 3. Click the **⌄** menu at the top right, then **Install from Disk**.
 4. Choose the `.zip`, then **restart Blender**.
