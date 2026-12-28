@@ -80,7 +80,6 @@ Everything new lives in one place. Press **N** in the 3D view, open **Sollumz To
 - **Open a game map:** find a `.ymap` by name and load it with its models.
 - **Edit it like any scene:** move, turn, scale, copy and delete objects, or add new ones at the 3D cursor.
 - **Save and build:** what you did not touch stays as it was, and the game `.ymap` is built for you.
-- Checked outside the game only so far, so keep backups.
 
 ### Make clothing
 
