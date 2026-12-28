@@ -150,6 +150,9 @@ def compute_cloth_bindings(points: NDArray, sim_verts: NDArray, sim_tris: NDArra
 
     a, b, c, unit_n, area2, valid = _triangle_frames(sim_verts, sim_tris)
     tri_ids = np.nonzero(valid)[0]
+    if len(points) and not len(tri_ids):
+        raise ValueError("the cloth simulation mesh has no faces: the item cannot follow it. Give it faces "
+                         "(or use another proxy mesh) and export again")
     a, b, c, unit_n, area2 = a[valid], b[valid], c[valid], unit_n[valid], area2[valid]
 
     n_pts = len(points)

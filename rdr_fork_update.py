@@ -6,8 +6,10 @@ import hashlib
 import json
 import os
 import re
+import ssl
 import tempfile
 import tomllib
+import urllib.error
 import urllib.request
 from functools import lru_cache
 from typing import Optional
@@ -51,7 +53,17 @@ def own_repository():
 
 def _get(url: str) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": "Sollumz-RDR-updater"})
-    with urllib.request.urlopen(request, timeout=30) as response:
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.read()
+    except urllib.error.URLError as e:
+        if not isinstance(e.reason, ssl.SSLCertVerificationError):
+            raise
+    # Blender 4.4's Python can reject github.com through Windows' certificate list ("certificate has
+    # expired"): check it against the list Blender ships instead
+    import certifi
+    context = ssl.create_default_context(cafile=certifi.where())
+    with urllib.request.urlopen(request, timeout=30, context=context) as response:
         return response.read()
 
 

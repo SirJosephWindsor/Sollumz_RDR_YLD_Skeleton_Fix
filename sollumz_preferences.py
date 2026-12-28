@@ -64,6 +64,16 @@ class SollumzExportSettings(PropertyGroup):
         update=_save_preferences_on_update
     )
 
+    rdr_build_files: BoolProperty(
+        name="Build Game Files",
+        description=(
+            "Also write the RDR2 game file next to each exported .ydd, .ydr, .yft, .yld and .ybn XML, "
+            "through the Game Files Tool (CodeX or OpenRDR2). A game file already there is kept as .bak"
+        ),
+        default=False,
+        update=_save_preferences_on_update
+    )
+
     rdr_build_ynv: BoolProperty(
         name="Build Game .ynv",
         description=(
@@ -967,6 +977,9 @@ class SollumzAddonPreferences(AddonPreferences):
 
         _section_header(box, "Drawable Dictionary")
         box.prop(settings, "exclude_skeleton")
+
+        _section_header(box, "Game Files (RDR2)")
+        box.prop(settings, "rdr_build_files")
 
         _section_header(box, "Animation (RDR2)")
         box.prop(settings, "rdr_build_ycd")

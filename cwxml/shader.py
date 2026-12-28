@@ -586,11 +586,15 @@ class ShaderManager:
             by_base_name_and_rb = ShaderManager._rdr_shaders_by_base_name_and_rb
             by_preset_name = ShaderManager._rdr_shaders
 
-        shader = by_base_name_and_rb[(base_name, render_bucket)]
-        if shader is None:
-            shader = by_preset_name[base_name]
-
-        return shader.preset_name if shader is not None else None
+        # a variant the list does not have (a wagon's cloth morph layer) is shown with the one it extends
+        parts = base_name.split("_")
+        while parts:
+            name = "_".join(parts)
+            shader = by_base_name_and_rb.get((name, render_bucket)) or by_preset_name.get(name)
+            if shader is not None:
+                return shader.preset_name
+            parts.pop()
+        raise KeyError((base_name, render_bucket))
 
 
 ShaderManager.load_shaders()

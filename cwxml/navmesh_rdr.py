@@ -306,6 +306,8 @@ def compute_poly_links(navmesh, kept=None, kept_links=()):
         for pid in targets:
             if 0 <= pid < len(navmesh.polygons):
                 navmesh.polygons[pid].links.append(li)
+    for p in navmesh.polygons:      # the game's lists are always in ascending order
+        p.links.sort()
 
 
 # ---------------------------------------------------------------------- T-junctions

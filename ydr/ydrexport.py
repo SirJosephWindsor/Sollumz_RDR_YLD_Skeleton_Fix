@@ -72,6 +72,7 @@ from .cable_vertex_buffer_builder import CableVertexBufferBuilder
 from .cable import is_cable_mesh
 from .cloth_diagnostics import cloth_export_context
 from .lights import create_xml_lights
+from .rdr_pack import write_packed
 from ..cwxml.shader import ShaderManager, ShaderDef, ShaderParameterCBufferDef, ShaderParameterFloatVectorDef, ShaderParameterSamplerDef, ShaderParameterType
 
 from .. import logger
@@ -200,7 +201,9 @@ def create_model_xmls(
 def get_model_objs(drawable_obj: bpy.types.Object) -> list[bpy.types.Object]:
     """Get all non-skinned Drawable Model objects under ``drawable_obj``."""
     from .cloth import is_cloth_mesh_object
-    return [obj for obj in drawable_obj.children if obj.sollum_type == SollumType.DRAWABLE_MODEL and not obj.sollumz_is_physics_child_mesh and not is_cloth_mesh_object(obj)]
+    # a cloth simulation mesh (or a replaced one) is never geometry of the item, even when it was
+    # cut from the item's mesh and still sits under the drawable
+    return [obj for obj in drawable_obj.children if obj.sollum_type == SollumType.DRAWABLE_MODEL and not obj.sollumz_is_physics_child_mesh and not is_cloth_mesh_object(obj) and "sz_rdr_cloth_sim" not in obj]
 
 
 def sort_skinned_models_by_bone(model_objs: list[bpy.types.Object], bones: list[bpy.types.Bone]):
@@ -257,6 +260,9 @@ def create_model_xml(
         model_obj, mesh_eval, materials, armature_obj, char_cloth_xml, mesh_domain_override, parent_obj, lod_level
     )
     model_xml.geometries = geometries
+    if not geometries:          # no Sollumz material: a warning was given, the caller leaves it out
+        obj_eval.to_mesh_clear()
+        return model_xml
 
     if current_game() == SollumzGame.RDR:
         if parent_obj is not None and parent_obj.sollum_type == SollumType.DRAWABLE_DICTIONARY and bones and model_obj.vertex_groups:
@@ -1273,7 +1279,12 @@ def write_embedded_textures(drawable_obj: bpy.types.Object, filepath: str):
         folder_path = os.path.join(directory, filename)
         texture_path = bpy.path.abspath(node.image.filepath)
 
-        if os.path.isfile(texture_path):
+        if not os.path.isfile(texture_path) and node.image.packed_file is not None:
+            # the .blend came from somewhere else: the texture is inside it
+            os.makedirs(folder_path, exist_ok=True)
+            name = os.path.basename(texture_path) or f"{node.sollumz_texture_name}.dds"
+            write_packed(node.image, os.path.join(folder_path, name))
+        elif os.path.isfile(texture_path):
             if not os.path.isdir(folder_path):
                 os.mkdir(folder_path)
             dstpath = os.path.join(folder_path, os.path.basename(texture_path))

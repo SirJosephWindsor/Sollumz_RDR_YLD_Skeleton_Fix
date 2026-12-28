@@ -224,6 +224,10 @@ def ymap_from_object(obj):
 
 
 def export_ymap(obj: bpy.types.Object, filepath: str) -> bool:
+    from . import rdr_map
+    if rdr_map.map_of(obj) is obj:
+        rdr_map.save_map(obj, filepath)
+        return True
     ymap = ymap_from_object(obj)
     ymap.write_xml(filepath)
     return True

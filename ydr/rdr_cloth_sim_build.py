@@ -220,6 +220,29 @@ def mesh_skinning(sim_obj, armature) -> Optional[tuple[list[int], np.ndarray]]:
     return tags, w
 
 
+def unheld_pieces(mesh, pinned: np.ndarray) -> int:
+    """Separate pieces of the mesh without a pinned vertex: nothing holds them in-game."""
+    parent = list(range(len(mesh.vertices)))
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for edge in mesh.edges:
+        a, b = edge.vertices
+        parent[root(a)] = root(b)
+    held = {root(int(i)) for i in np.nonzero(pinned)[0]}
+    return len({root(i) for i in range(len(parent))} - held)
+
+
+def loose_pieces_warning(name: str, count: int) -> str:
+    return (f"Cloth simulation mesh '{name}': {count} separate piece(s) have no pinned vertex, so nothing holds "
+            f"them and they would fall off in-game. A mesh cut from a game model is split along its texture "
+            f"seams: in Edit Mode select all and Merge by Distance (M, then B), or pin a vertex of each piece.")
+
+
 def classify(sim_obj, old: OldSim, armature, mode: str) -> str:
     """What export has to do with this simulation mesh (see SAME / SKIN / REBUILD)."""
     if mode == "ALWAYS":
@@ -293,6 +316,9 @@ def prepare(sim_obj, mode: str) -> Optional[str]:
         positions = sim_positions(sim_obj)
         nearest = _nearest(positions, old.positions) if old.n else np.zeros(len(positions), dtype=np.int64)
         pinned = pinned_mask(sim_obj, positions, old, nearest)
+        loose = unheld_pieces(sim_obj.data, pinned)
+        if loose:
+            logger.warning(loose_pieces_warning(sim_obj.name, loose))
         put_pinned_first(sim_obj, pinned)
         sim_obj["sz_cloth_tri_indices"] = [int(i) for i in mesh_triangles(sim_obj.data).ravel()]
         sim_obj["sz_cloth_pinned_count"] = int(pinned.sum())
@@ -579,8 +605,48 @@ STALE_PROPS = ("sz_cloth_tri_indices", "sz_cloth_constraints", "sz_cloth_constra
                "sz_cloth_unke", "sz_cloth_pinned_count", "_sz_sim_action")
 
 
+def only_mesh_of_item(obj) -> bool:
+    """obj is the one mesh of its drawable: the item itself, not a proxy made from it."""
+    from ..sollumz_properties import SollumType
+    drawable = obj.parent
+    return (obj.sollum_type == SollumType.DRAWABLE_MODEL and drawable is not None and
+            not any(o != obj and o.sollum_type == SollumType.DRAWABLE_MODEL and "sz_rdr_cloth_sim" not in o
+                    for o in drawable.children))
+
+
+def as_plain_mesh(obj) -> bool:
+    """A proxy cut or copied from the item is still a model of the drawable, with its armature and
+    materials. Take that away, so it is only a simulation mesh. True when something was."""
+    from ..lods import LODLevel
+    from ..sollumz_properties import SollumType
+
+    changed = False
+    if obj.data.users > 1:              # a linked copy: the item keeps its own mesh as it is
+        obj.data = obj.data.copy()
+    if obj.parent is not None:
+        world = obj.matrix_world.copy()
+        obj.parent = None
+        obj.matrix_world = world
+        changed = True
+    for modifier in [m for m in obj.modifiers if m.type == "ARMATURE"]:
+        obj.modifiers.remove(modifier)
+        changed = True
+    if obj.sollum_type == SollumType.DRAWABLE_MODEL:
+        lods = obj.sz_lods
+        for level in LODLevel:          # the other levels still point at the item's meshes
+            if level != lods.active_lod_level and lods.get_lod(level).mesh is not None:
+                lods.get_lod(level).mesh = None
+        obj.sollum_type = SollumType.NONE
+        changed = True
+    if obj.data.materials:
+        obj.data.materials.clear()
+        changed = True
+    return changed
+
+
 def use_as_cloth_sim(new_obj, old_obj) -> dict:
     """Make new_obj the cloth simulation mesh in place of old_obj."""
+    detached = as_plain_mesh(new_obj)
     for prop in SIM_PROPS:
         if prop in old_obj:
             new_obj[prop] = old_obj[prop]
@@ -615,10 +681,14 @@ def use_as_cloth_sim(new_obj, old_obj) -> dict:
             g.add([int(r)], float(w[r]), "REPLACE")
         copied.append(g_old.name)
     pinned = 0
+    loose = 0
     group = new_obj.vertex_groups.get(PINNED_GROUP)
     if group is not None:
-        pinned = int((_group_weights(new_obj, group) > 0.5).sum())
-    return {"groups": copied, "pinned": pinned, "has yld": ctrl is not None}
+        mask = _group_weights(new_obj, group) > 0.5
+        pinned = int(mask.sum())
+        loose = unheld_pieces(new_obj.data, mask)
+    return {"loose": loose, "groups": copied, "pinned": pinned, "has yld": ctrl is not None, "detached": detached,
+            "modifiers": [m.name for m in new_obj.modifiers]}
 
 
 class SOLLUMZ_OT_rdr_use_as_cloth_sim(bpy.types.Operator):
@@ -639,6 +709,15 @@ class SOLLUMZ_OT_rdr_use_as_cloth_sim(bpy.types.Operator):
     def execute(self, context):
         old = context.active_object
         new = next(o for o in context.selected_objects if o.type == "MESH" and o != old)
+        if context.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        if not new.data.polygons:
+            self.report({"ERROR"}, f"'{new.name}' has no faces: a cloth proxy needs them")
+            return {"CANCELLED"}
+        if only_mesh_of_item(new):
+            self.report({"ERROR"}, f"'{new.name}' is the item's own mesh. Duplicate it (Shift+D), simplify the "
+                                   f"copy and use that as the proxy")
+            return {"CANCELLED"}
         result = use_as_cloth_sim(new, old)
         if not result["has yld"]:
             self.report({"WARNING"}, f"'{new.name}' took over, but the cloth item's .yld was not found: relink it "
@@ -646,7 +725,15 @@ class SOLLUMZ_OT_rdr_use_as_cloth_sim(bpy.types.Operator):
         msg = (f"'{new.name}' is now the cloth simulation mesh of '{new.get('sz_rdr_cloth_name')}' "
                f"({len(new.data.vertices)} vertices, {result['pinned']} pinned); copied groups: "
                f"{', '.join(result['groups'][:6]) or 'none'}. '{old.name}' is kept and no longer used")
+        if result["detached"]:
+            msg += f". '{new.name}' was taken out of the drawable (materials and armature removed)"
+        if result["modifiers"]:
+            self.report({"WARNING"}, f"'{new.name}' has modifiers that are not applied "
+                                     f"({', '.join(result['modifiers'])}): the simulation is built from the mesh "
+                                     f"without them")
         logger.info(msg)
         self.report({"INFO"}, msg)
+        if result["loose"]:
+            self.report({"WARNING"}, loose_pieces_warning(new.name, result["loose"]))
         context.view_layer.objects.active = new
         return {"FINISHED"}

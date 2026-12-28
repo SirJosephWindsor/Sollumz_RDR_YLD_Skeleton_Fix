@@ -252,6 +252,14 @@ class SOLLUMZ_PT_export_ydd(bpy.types.Panel, SollumzExportSettingsPanel):
         layout.prop(settings, "exclude_skeleton")
 
 
+class SOLLUMZ_PT_export_rdr_files(bpy.types.Panel, SollumzExportSettingsPanel):
+    bl_label = "Game Files (RDR2)"
+    bl_order = 4
+
+    def draw_settings(self, layout: bpy.types.UILayout, settings: SollumzExportSettings):
+        layout.prop(settings, "rdr_build_files")
+
+
 class SOLLUMZ_PT_export_ycd(bpy.types.Panel, SollumzExportSettingsPanel):
     bl_label = "Animation (RDR2)"
     bl_order = 5

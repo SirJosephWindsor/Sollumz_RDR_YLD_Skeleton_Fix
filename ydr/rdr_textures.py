@@ -32,6 +32,8 @@ from .. import logger
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rdr_data")
 INDEX_FILE = os.path.join(DATA_DIR, "rdr_textures.json.xz")
 WEAPON_INDEX_FILE = os.path.join(DATA_DIR, "rdr_weapon_textures.json.xz")     # the same for weapons.rpf
+# the shared textures of props, buildings and vehicles (every other dictionary)
+WORLD_INDEX_FILE = os.path.join(DATA_DIR, "rdr_world_textures.json.xz")
 HELPER_EXE = os.path.join(DATA_DIR, "texture_helper", "sz_rdr_textures.exe")          # CodeX on .NET 8
 HELPER_EXE_NET10 = os.path.join(DATA_DIR, "texture_helper_net10", "sz_rdr_textures.exe")  # CodeX on .NET 10
 
@@ -64,6 +66,26 @@ def _weapon_index() -> dict:
         data = json.load(f)
     data["hi_set"] = set(data["hi"])
     return data
+
+
+@lru_cache(maxsize=None)
+def _world_index() -> dict:
+    if not os.path.isfile(WORLD_INDEX_FILE):
+        return {"ytds": [], "tex": {}, "hi_set": set()}
+    with lzma.open(WORLD_INDEX_FILE, "rt", encoding="utf-8") as f:
+        data = json.load(f)
+    data["hi_set"] = set(data["hi"])
+    return data
+
+
+def _world_ytds_for(texture: str) -> list[str]:
+    """Like _ytds_for, for a shared texture of the world's models."""
+    index = _world_index()
+    i = index["tex"].get(texture.lower())
+    if i is None:
+        return []
+    path = index["ytds"][i]
+    return [path, path[:-4] + "+hi.ytd"] if i in index["hi_set"] else [path]
 
 
 def available() -> bool:
@@ -385,10 +407,15 @@ def _fetch(texture_names, drawable_names, is_available, users=None) -> int:
             if source is not None:
                 aliases[texture] = source
                 found = _ytds_for(source)
+        shared = False
+        if not found:
+            found = _world_ytds_for(texture)
+            shared = bool(found)
         if not found:
             unknown.append(texture)
             continue
-        only = {texture} if texture.lower() in palettes else None
+        # from a shared dictionary only what was asked for: it holds hundreds of others
+        only = {texture} if shared or texture.lower() in palettes else None
         for ytd in found:
             if ytd in ytds and (ytds[ytd] is None or only is None):
                 ytds[ytd] = None
@@ -397,7 +424,7 @@ def _fetch(texture_names, drawable_names, is_available, users=None) -> int:
             else:
                 ytds[ytd] = only
     if unknown:
-        logger.info(f"{len(unknown)} texture(s) are not in the game's ped or weapon texture index and were not "
+        logger.info(f"{len(unknown)} texture(s) are not in the add-on's texture index and were not "
                     f"fetched: {', '.join(unknown[:8])}{'...' if len(unknown) > 8 else ''}")
     if not ytds:
         return 0

@@ -22,6 +22,7 @@ from mathutils import Matrix, Quaternion, Vector
 
 from .. import logger
 from ..cwxml.fragment_RDR import RDRFragment
+from ..sollumz_preferences import get_export_settings
 from ..sollumz_properties import SollumzGame, set_import_export_current_game
 from ..ydd import rdr_skeleton_library as library
 from ..ydr import rdr_weapon_bones as weapons
@@ -448,8 +449,15 @@ class SOLLUMZ_OT_rdr_skeleton_save(Operator, ExportHelper):
     def execute(self, context):
         arm = weapons.target_armature(context)
         base = self.base if self.properties.is_property_set("base") else ""
-        if not save_skeleton(arm, yft_xml_path(bpy.path.abspath(self.filepath)), base, self):
+        filepath = yft_xml_path(bpy.path.abspath(self.filepath))
+        if not save_skeleton(arm, filepath, base, self):
             return {"CANCELLED"}
+        if get_export_settings().rdr_build_files:
+            from ..ydr import rdr_build_files
+            if rdr_build_files.build([filepath]):
+                self.report({"INFO"}, f"Saved and built {os.path.basename(filepath)[:-4]}")
+            else:
+                self.report({"WARNING"}, "Saved the .yft.xml, but the game file was not built (see the Info log)")
         return {"FINISHED"}
 
 

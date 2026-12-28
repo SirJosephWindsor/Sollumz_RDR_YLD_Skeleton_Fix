@@ -20,12 +20,12 @@ from dataclasses import asdict, dataclass
 from functools import lru_cache
 
 import bpy
-from bpy.props import CollectionProperty, EnumProperty, IntProperty, PointerProperty, StringProperty
+from bpy.props import BoolProperty, CollectionProperty, EnumProperty, IntProperty, PointerProperty, StringProperty
 from bpy.types import Operator, Panel, PropertyGroup, UIList
 
 from .. import logger
 from ..ydr import rdr_textures
-from . import rdr_outfit
+from . import rdr_outfit, rdr_model_pictures, rdr_asset_library
 
 INDEX_FILE = os.path.join(rdr_textures.DATA_DIR, "rdr_models.json.xz")
 KINDS = ("ydd", "ydr", "yft")
@@ -285,11 +285,47 @@ class RDRGameResult(PropertyGroup):
         return Model(self.name, self.kind, self.path, self.mod, self.inside)
 
 
+def page_models(settings) -> list:
+    """The results whose pictures are on the page being looked at."""
+    per_page = rdr_model_pictures.PER_PAGE
+    start = (min(max(settings.page, 1), pages(settings)) - 1) * per_page
+    return [r.model() for r in settings.results[start:start + per_page]]
+
+
+def pages(settings) -> int:
+    return max(1, -(-len(settings.results) // rdr_model_pictures.PER_PAGE))
+
+
+def _make_pictures():
+    for scene in bpy.data.scenes:
+        settings = scene.sz_rdr_browser
+        if settings.pictures and settings.results:
+            rdr_model_pictures.make(page_models(settings))
+            break
+    return None
+
+
+def _want_pictures(self, context):
+    """A moment after the last change, so that typing does not start on every letter."""
+    if bpy.app.timers.is_registered(_make_pictures):
+        bpy.app.timers.unregister(_make_pictures)
+    if self.pictures:
+        bpy.app.timers.register(_make_pictures, first_interval=0.8)
+
+
+def _category_changed(self, context):
+    if self.category != "NONE":
+        self["pictures"] = True
+        self.text = self.category
+
+
 def _search_changed(self, context):
     if self.text:
         from ..ydr.rdr_game_files import warm_up
         warm_up()       # the helper opens the game while the name is still being typed
     fill_results(self)
+    self["page"] = 1
+    _want_pictures(self, context)
 
 
 def fill_results(settings):
@@ -318,6 +354,17 @@ class RDRGameBrowser(PropertyGroup):
     ])
     results: CollectionProperty(type=RDRGameResult)
     index: IntProperty()
+    pictures: BoolProperty(name="Pictures", default=False, update=_want_pictures,
+                           description="Show the results as pictures. They are made by a second, hidden Blender "
+                                       "and kept, so each model is slow only the first time")
+    page: IntProperty(name="Page", default=1, min=1, update=_want_pictures)
+    category: EnumProperty(name="Browse", default="NONE", update=_category_changed, items=[
+        ("NONE", "Browse...", "Pick a kind of object to look through"),
+        ("p_chair", "Chairs", ""), ("p_table", "Tables", ""), ("p_bed", "Beds", ""), ("barrel", "Barrels", ""),
+        ("crate", "Crates", ""), ("lantern", "Lanterns", ""), ("bottle", "Bottles", ""), ("tent", "Tents", ""),
+        ("fence", "Fences", ""), ("wagon", "Wagons", ""), ("rock", "Rocks", ""), ("tree", "Trees", ""),
+        ("w_revolver", "Revolvers", ""), ("w_rifle", "Rifles", ""), ("hat", "Hats", ""), ("coat", "Coats", ""),
+    ])
 
 
 class SOLLUMZ_UL_rdr_game_results(UIList):
@@ -412,6 +459,10 @@ class SOLLUMZ_PT_rdr_import_game(Panel):
         row.prop(settings, "source", expand=True)
         row.operator(SOLLUMZ_OT_rdr_import_game_rescan.bl_idname, text="", icon="FILE_REFRESH")
 
+        row = layout.row(align=True)
+        row.prop(settings, "category", text="")
+        row.prop(settings, "pictures", toggle=True, icon="IMAGE_DATA")
+
         import_settings = _settings()
         if not import_settings.rdr_auto_textures:
             box = layout.box()
@@ -419,10 +470,16 @@ class SOLLUMZ_PT_rdr_import_game(Panel):
             box.prop(import_settings, "rdr_auto_textures")
 
         chosen = settings.results[settings.index] if 0 <= settings.index < len(settings.results) else None
+        if settings.pictures:
+            _draw_assets(layout, settings, chosen)      # above the pictures, or it is out of sight
         if settings.results:
             if not settings.text:
                 layout.label(text="Your mods' models" if settings.source == "MODS" else "Imported recently")
-            layout.template_list("SOLLUMZ_UL_rdr_game_results", "", settings, "results", settings, "index", rows=10)
+            if settings.pictures:
+                _draw_pictures(layout, context, settings)
+            else:
+                layout.template_list("SOLLUMZ_UL_rdr_game_results", "", settings, "results", settings, "index",
+                                     rows=10)
             most = most_listed(settings.text, settings.source)
             if len(settings.results) >= most:
                 layout.label(text=f"First {most} shown: type more of the name", icon="INFO")
@@ -443,6 +500,91 @@ class SOLLUMZ_PT_rdr_import_game(Panel):
         row.enabled = chosen is not None
         row.operator(SOLLUMZ_OT_rdr_import_game.bl_idname, icon="IMPORT",
                      text=f"Import {chosen.name}" if chosen is not None else "Import")
+        if not settings.pictures:
+            _draw_assets(layout, settings, chosen)
+
+
+def _draw_assets(layout, settings, chosen):
+    col = layout.column(align=True)
+    if settings.pictures and settings.results:
+        col.operator(SOLLUMZ_OT_rdr_add_assets.bl_idname, icon="ASSET_MANAGER",
+                     text="Add This Page to Asset Browser").page = True
+    elif chosen is not None:
+        col.operator(SOLLUMZ_OT_rdr_add_assets.bl_idname, icon="ASSET_MANAGER",
+                     text="Add to Asset Browser").page = False
+    left = rdr_model_pictures.adding()
+    if left:
+        layout.label(text=f"Adding to the Asset Browser: {left} left", icon="TIME")
+    elif rdr_model_pictures.last_report:
+        layout.label(text=rdr_model_pictures.last_report, icon="CHECKMARK")
+        layout.label(text=f'Asset Browser > "{rdr_asset_library.LIBRARY_NAME}"', icon="BLANK1")
+
+
+def _draw_pictures(layout, context, settings):
+    from ..ymap import rdr_map
+
+    columns = max(2, min(6, context.region.width // int(140 * context.preferences.system.ui_scale)))
+    grid = layout.grid_flow(row_major=True, columns=columns, even_columns=True, even_rows=True, align=True)
+    start = (min(settings.page, pages(settings)) - 1) * rdr_model_pictures.PER_PAGE
+    on_map = bool(rdr_map.scene_maps(context))
+    missing = False
+    for row_number, model in enumerate(page_models(settings), start):
+        cell = grid.box().column(align=True)
+        icon = rdr_model_pictures.icon_id(model)
+        if icon:
+            cell.template_icon(icon_value=icon, scale=5.5)
+        else:
+            what = rdr_model_pictures.state(model)
+            missing |= what == "none"
+            space = cell.column()
+            space.scale_y = 5.5
+            space.label(text={"making": "Making...", "failed": "No picture", "none": "..."}[what])
+        row = cell.row(align=True)
+        row.operator(SOLLUMZ_OT_rdr_import_game.bl_idname, text=model.name, translate=False).row = row_number
+        if on_map and model.kind != "ydd":
+            row.operator(rdr_map.SOLLUMZ_OT_rdr_map_add.bl_idname, text="", icon="WORLD").name = model.name
+
+    row = layout.row()
+    row.prop(settings, "page", text=f"Page (of {pages(settings)})")
+    if rdr_model_pictures.busy():
+        layout.label(text="Making pictures, the first time takes a while", icon="TIME")
+    elif missing:
+        layout.operator(SOLLUMZ_OT_rdr_make_pictures.bl_idname, icon="IMAGE_DATA")
+
+
+class SOLLUMZ_OT_rdr_make_pictures(Operator):
+    bl_idname = "sollumz.rdr_make_pictures"
+    bl_label = "Make Pictures"
+    bl_description = "Make the pictures of the models on this page"
+
+    def execute(self, context):
+        rdr_model_pictures.make(page_models(context.scene.sz_rdr_browser))
+        return {"FINISHED"}
+
+
+class SOLLUMZ_OT_rdr_add_assets(Operator):
+    bl_idname = "sollumz.rdr_add_assets"
+    bl_label = "Add to Asset Browser"
+    bl_description = ("Put the model in Blender's Asset Browser (library \"RDR2 (Sollumz)\"), to drag into any "
+                      "scene. It is imported once by a second, hidden Blender")
+
+    page: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})     # every model of the page of pictures
+
+    def execute(self, context):
+        settings = context.scene.sz_rdr_browser
+        if self.page:
+            models = page_models(settings)
+        elif 0 <= settings.index < len(settings.results):
+            models = [settings.results[settings.index].model()]
+        else:
+            self.report({"ERROR"}, "Search for a model and pick one first")
+            return {"CANCELLED"}
+        count = rdr_asset_library.add(models)
+        if count:
+            self.report({"INFO"}, f"Adding {count} to the Asset Browser")
+        else:
+            self.report({"INFO"}, "Already in the Asset Browser")
+        return {"FINISHED"}
 
 
 def _show_recent():
@@ -470,4 +612,6 @@ def unregister():
         bpy.app.handlers.load_post.remove(_after_load)
     if bpy.app.timers.is_registered(_show_recent):
         bpy.app.timers.unregister(_show_recent)
+    if bpy.app.timers.is_registered(_make_pictures):
+        bpy.app.timers.unregister(_make_pictures)
     del bpy.types.Scene.sz_rdr_browser

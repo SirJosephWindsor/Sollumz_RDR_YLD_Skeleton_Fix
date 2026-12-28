@@ -11,6 +11,9 @@
 //   sz_rdr_ycd ynv <in.ynv.xml> <out.ynv> codex=<dir>
 //       Builds a navmesh from XML (see YnvBuild.cs).
 //
+//   sz_rdr_ycd build <list file> codex=<dir>
+//       Game .ydd/.ydr/.yft/.yld/.ybn from exported XML (see BuildFiles.cs).
+//
 //   sz_rdr_ycd grab <out dir> <list file> codex=<dir> game=<dir>
 //       Clip dictionaries from the game's archives to XML, one archive path per line of
 //       <list file> (see Grab.cs).
@@ -43,11 +46,12 @@ static class Program
         GameFolder = args.Where(a => a.StartsWith("game=", StringComparison.OrdinalIgnoreCase))
                          .Select(a => a.Substring(5).Trim('"')).FirstOrDefault();
         var command = plain.Length > 0 ? plain[0].ToLowerInvariant() : "";
-        if (plain.Length < 3 || (command != "ycd" && command != "toxml" && command != "ynv" && command != "xml" && command != "grab") || string.IsNullOrEmpty(CodeXFolder))
+        if (plain.Length < (command == "build" ? 2 : 3) || (command != "build" && command != "ycd" && command != "toxml" && command != "ynv" && command != "xml" && command != "grab") || string.IsNullOrEmpty(CodeXFolder))
         {
             Console.WriteLine("usage: sz_rdr_ycd ycd <in.ycd.xml> <out.ycd> [raw] codex=<dir>");
             Console.WriteLine("       sz_rdr_ycd toxml <in.ycd> <out.ycd.xml> codex=<dir>");
             Console.WriteLine("       sz_rdr_ycd ynv <in.ynv.xml> <out.ynv> codex=<dir>");
+            Console.WriteLine("       sz_rdr_ycd build <list file> codex=<dir>");
             Console.WriteLine("       sz_rdr_ycd xml <out dir> <list file> codex=<dir>");
             Console.WriteLine("       sz_rdr_ycd grab <out dir> <list file> codex=<dir> game=<dir>");
             return 1;
@@ -84,6 +88,8 @@ static class Program
     [MethodImpl(MethodImplOptions.NoInlining)]
     static int Run(string[] args, string cwd)
     {
+        if (args[0].ToLowerInvariant() == "build")
+            return BuildFiles.Run(Abs(args[1], cwd));
         if (args[0].ToLowerInvariant() == "toxml")
             return YcdRead.Run(Abs(args[1], cwd), Abs(args[2], cwd));
         if (args[0].ToLowerInvariant() == "ynv")

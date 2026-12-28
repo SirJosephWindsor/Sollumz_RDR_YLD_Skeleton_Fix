@@ -418,6 +418,8 @@ def _shader_item_to_material(shader: Shader, shader_group: ShaderGroup, filepath
         filename = ShaderManager.find_shader_preset_name(shader.name, shader.draw_bucket, current_game())
         material = create_shader(filename, current_game())
         material.shader_properties.renderbucket = RenderBucket(shader.draw_bucket).name
+        if not shader.name.startswith("hash_"):
+            material.shader_properties.name = shader.name     # export writes the model's own shader
     material.name = shader.name
 
     parameters = shader.parameters

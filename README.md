@@ -31,6 +31,9 @@
 > [!NOTE]
 > This is an **experimental** fork, actively in development.
 
+> [!TIP]
+> **New in 1.19:** a [map editor](#map-editor), opening game files directly, the [Asset Browser](#asset-browser), pictures in Import From Game, packed textures and a fix for custom cloth proxies.
+
 ![Sir Joseph next to the Fork Options panel](.github/images/fork-options.jpg)
 
 Everything new lives in one place. Press **N** in the 3D view, open **Sollumz Tools** and look for **Sir Joseph's Fork Options**. RDR2 is the default game.
@@ -39,7 +42,9 @@ Everything new lives in one place. Press **N** in the 3D view, open **Sollumz To
 
 | | |
 |---|---|
-| [**Import from your game**](#import-from-your-game) | Type a name, get the model with its textures |
+| [**Import from your game**](#import-from-your-game) | Type a name or browse pictures, get the model with its textures |
+| [**Asset Browser**](#asset-browser) | Drag game and mod models into any scene |
+| [**Map editor**](#map-editor) | Move, add and remove objects in the game's maps |
 | [**Make clothing**](#make-clothing) | A wizard, a clipping finder, hats and seams |
 | [**Cloth physics**](#cloth-physics-yld) | Fit, preview, edit or transfer YLD cloth |
 | [**Faces, bodies and hats**](#faces-bodies-and-hats) | Live expression sliders, YMT friendly |
@@ -53,11 +58,29 @@ Everything new lives in one place. Press **N** in the 3D view, open **Sollumz To
 ![Import From Game](.github/images/import-from-game.jpg)
 
 - **Import From Game:** type a name and bring in clothing, props and vehicles from the game or from your installed mods, textures included. No exporting by hand.
+- **Browse with pictures:** pick a kind (chairs, barrels, hats, coats and more) and see what each result looks like before you import it.
+- **Open game files directly:** `.ydr`, `.yft`, `.ydd`, `.ybn`, `.ymap` and `.ynv`, with **File > Import** or by dragging them into Blender.
 - **Outfit Loader:** load a whole outfit from a YMT onto one skeleton, with its textures and tints.
 - **Automatic textures, cloth and skeletons:** missing textures (high resolution first), the matching `.yld` and the right `meta_base` skeleton are found for you.
-- **Texture buttons:** Refresh Textures, Clear Texture Cache, and an option to use your own modded textures.
+- **Texture buttons:** Refresh Textures, Clear Texture Cache, Pack Textures Into .blend, and an option to use your own modded textures.
 - **Looks closer to the game:** better skin, hair, beards, leather, metal and micro-detail, plus better previews for props and terrain.
 - **Tint preview:** see tintable textures in the colours the game gives them. Preview only, your files are not changed.
+
+### Asset Browser
+
+![Asset Browser](.github/images/asset-browser.jpg)
+
+- **Your own library:** add models from the game or your mods to Blender's Asset Browser, with their pictures.
+- **Drag and drop:** pull them into any scene, as often as you like.
+
+### Map editor
+
+![A game map opened in Blender](.github/images/map-editor.jpg)
+
+- **Open a game map:** find a `.ymap` by name and load it with its models.
+- **Edit it like any scene:** move, turn, scale, copy and delete objects, or add new ones at the 3D cursor.
+- **Save and build:** what you did not touch stays as it was, and the game `.ymap` is built for you.
+- Checked outside the game only so far, so keep backups.
 
 ### Make clothing
 
@@ -80,6 +103,7 @@ Everything new lives in one place. Press **N** in the 3D view, open **Sollumz To
 - **Full YLD import:** single drawables and multi-drawable merges, with the right `.yld` found automatically.
 - **Edit it in Blender:** the physics grid, the visible mesh, or both together. Pin and unpin points, change point values and edit the collision capsules.
 - **Make new cloth:** paint an area and build a simulation under it, transfer the cloth of a similar item, or use a completely new proxy mesh.
+- **Choose the bones it follows:** see and change which bones drive the simulation grid.
 - **Holds its shape in game:** springs are rescaled on export so edited cloth doesn't snap back.
 - **Keeps your edits:** reweight, reshape or add geometry to coats, ponchos, chaps and hats; the cloth parts are re-attached on export.
 
@@ -98,6 +122,7 @@ Everything new lives in one place. Press **N** in the 3D view, open **Sollumz To
 - **Animation Player:** search the game's animations and play them on your ped, faces included. Open your own or a mod's `.ycd` too.
 - **Make your own:** create new animations or edit the game's, and export a game-ready `.ycd` directly.
 - **Retarget:** copy Mixamo, GTA V, Rigify or other RDR2 animations onto any RDR2 ped.
+- **Props:** show what the ped holds during a clip, such as a bottle or a broom.
 - **Weapon placements:** see where revolvers, long arms, bows, knives, lanterns and satchels sit on the body.
 
 ### Skeletons and gun positions
@@ -121,6 +146,7 @@ Everything new lives in one place. Press **N** in the 3D view, open **Sollumz To
 - **YTYP:** props and interiors import and export without losing data.
 - **Fragments (YFT):** export props with physics, and your skeleton edits are written to the file.
 - **Export Check:** finds what would break in game before you export, with Fix buttons for the easy ones.
+- **Build Game Files:** an export option that also writes the `.ydd`, `.ydr`, `.yft`, `.yld` and `.ybn` next to the XML.
 - **Nothing gets lost:** per-drawable and extra skeletons survive merged imports and exports, render flags are written correctly, and shader settings export the way the file had them.
 
 ## Requirements
@@ -148,6 +174,8 @@ The add-on updates itself from this page, one click and your settings are kept.
 Blender's **Allow Online Access** has to be on (**Edit → Preferences → System → Network**).
 
 The button came with 1.18. On an older version, install the latest zip by hand once.
+
+On Blender 4.4, if the button says a certificate has expired, install the latest zip by hand once. 1.19 fixes this.
 
 ## Credits
 

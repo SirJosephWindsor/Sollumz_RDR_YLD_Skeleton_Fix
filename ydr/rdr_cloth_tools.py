@@ -1308,8 +1308,9 @@ class SOLLUMZ_PT_rdr_cloth_tools(Panel):
             col.operator(SOLLUMZ_OT_rdr_cloth_pin.bl_idname, text="Select Pinned",
                          icon="RESTRICT_SELECT_OFF").action = "SELECT"
         if sim is not None:
-            from . import rdr_cloth_values
+            from . import rdr_cloth_bones, rdr_cloth_values
 
+            rdr_cloth_bones.draw(layout, context, sim)
             rdr_cloth_values.draw(layout, context, sim)
         col = layout.column(align=True)
         col.operator(SOLLUMZ_OT_rdr_cloth_paint_area.bl_idname, icon="BRUSH_DATA")

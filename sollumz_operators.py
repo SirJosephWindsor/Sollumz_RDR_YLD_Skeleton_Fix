@@ -20,6 +20,7 @@ from .cwxml.ymap import YMAP
 from .ydr.ydrimport import import_ydr
 from .ydr.ydrexport import export_ydr
 from .ydr.rdr_hat_hair_ui import without_stand_ins
+from .ydr import rdr_build_files, rdr_open_files
 from .ydd.yddimport import import_ydd
 from .ydd.yddexport import export_ydd
 from .yft.yftimport import import_yft
@@ -73,7 +74,7 @@ class SOLLUMZ_OT_import_assets(bpy.types.Operator, ImportHelper, TimedOperator):
 
     filter_glob: bpy.props.StringProperty(
         default="".join(f"*{filetype.file_extension};" for filetype in (YDR, YDD, YFT, YBN, YNV, YCD, YMAP, YTYP))
-        + "*.ycd;",
+        + "*.ycd;*.ydr;*.ydd;*.yft;*.ybn;*.ymap;*.ynv;",
         options={"HIDDEN", "SKIP_SAVE"},
         maxlen=255,
     )
@@ -94,8 +95,18 @@ class SOLLUMZ_OT_import_assets(bpy.types.Operator, ImportHelper, TimedOperator):
             filenames = self._dedupe_hi_yft_filenames(filenames)
             armatures_before = {o.name for o in bpy.data.objects if o.type == "ARMATURE"}
 
+            # RDR2's own files are converted to XML first (ydr/rdr_open_files.py)
+            binary = [os.path.join(self.directory, f) for f in filenames if rdr_open_files.is_game_file(f)]
+            converted = rdr_open_files.convert(binary) if binary else {}
+            if binary and not converted and len(binary) == len(filenames) and not ytyp_filenames:
+                return {"CANCELLED"}
+
             for filename in filenames:
                 filepath = os.path.join(self.directory, filename)
+                if rdr_open_files.is_game_file(filename):
+                    filepath = converted.get(filepath)
+                    if filepath is None:
+                        continue
 
                 try:
 
@@ -157,7 +168,9 @@ class SOLLUMZ_OT_import_assets(bpy.types.Operator, ImportHelper, TimedOperator):
         """If the user selected both a non-hi .yft.xml and its _hi.yft.xml, remove the _hi.yft.xml one to prevent
         importing the same model twice.
         """
-        return [f for f in filenames if not f.endswith("_hi.yft.xml") or f"{f[:-11]}.yft.xml" not in filenames]
+        return [f for f in filenames
+                if not (f.endswith("_hi.yft.xml") and f"{f[:-11]}.yft.xml" in filenames)
+                and not (f.lower().endswith("_hi.yft") and f"{f[:-7]}.yft".lower() in {n.lower() for n in filenames})]
 
     def _separate_ytyp_filenames(self, filenames: list[str]) -> tuple[list[str], list[str]]:
         """Separate the filenames list into two lists, one with all the assets and another one only with .ytyps."""
@@ -177,7 +190,7 @@ if bpy.app.version >= (4, 1, 0):
         bl_import_operator = SOLLUMZ_OT_import_assets.bl_idname
         # Supports handling multiple extensions, but doesn't support multi-dot extensions like .yft.xml. Should be fine
         # because the operator checks the extension, but it is a bit broad.
-        bl_file_extensions = ".xml"
+        bl_file_extensions = ".xml;.ydr;.ydd;.yft;.ybn;.ymap;.ynv;.ycd"
 
         @classmethod
         def poll_drop(cls, context):
@@ -223,9 +236,19 @@ class SOLLUMZ_OT_export_assets(bpy.types.Operator, TimedOperator):
         from .ydr import rdr_cloth_preview
 
         rdr_cloth_preview.stop(context)      # export the item itself, not the copies standing in for it
-        # the hat preview's stand-in bones are not part of any skeleton
-        with without_stand_ins(context.scene):
-            return self._export(context)
+        # edits are only in the mesh data once Edit Mode is left
+        edited = context.view_layer.objects.active
+        if edited is not None and edited.mode == "EDIT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        else:
+            edited = None
+        try:
+            # the hat preview's stand-in bones are not part of any skeleton
+            with without_stand_ins(context.scene):
+                return self._export(context)
+        finally:
+            if edited is not None and context.view_layer.objects.active == edited:
+                bpy.ops.object.mode_set(mode="EDIT")
 
     def _export(self, context: bpy.types.Context):
         with logger.use_operator_logger(self) as op_log:
@@ -243,7 +266,10 @@ class SOLLUMZ_OT_export_assets(bpy.types.Operator, TimedOperator):
                 return {"CANCELLED"}
 
             any_warnings_or_errors = False
+            build_files = export_settings.rdr_build_files
+            exported_xml = []
             for obj in objs:
+                before = rdr_build_files.snapshot(self.directory) if build_files else None
                 op_log.clear_log_counts()
                 filepath = None
                 try:
@@ -272,6 +298,9 @@ class SOLLUMZ_OT_export_assets(bpy.types.Operator, TimedOperator):
                     else:
                         continue
 
+                    if success and build_files:
+                        exported_xml += rdr_build_files.written_since(self.directory, before)
+
                     if success:
                         if op_log.has_warnings_or_errors:
                             logger.info(f"Exported '{filepath}' with WARNINGS or ERRORS! Please check the Info Log for details.")
@@ -297,6 +326,11 @@ class SOLLUMZ_OT_export_assets(bpy.types.Operator, TimedOperator):
                     self.directory, f"{ytyp.name}.ytyp.xml")
                 ytyp.write_xml(filepath)
                 logger.info(f"Successfully exported '{filepath}' (auto-generated)")
+
+            if exported_xml:
+                op_log.clear_log_counts()
+                rdr_build_files.build(exported_xml)
+                any_warnings_or_errors = any_warnings_or_errors or op_log.has_warnings_or_errors
 
             logger.info(f"Exported in {self.time_elapsed} seconds")
             if any_warnings_or_errors and not bpy.app.background:

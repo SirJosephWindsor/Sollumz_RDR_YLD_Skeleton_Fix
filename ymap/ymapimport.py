@@ -5,7 +5,7 @@ from numpy.typing import NDArray
 from mathutils import Vector, Euler
 from ..sollumz_helper import duplicate_object_with_children, set_object_collection
 from ..tools.ymaphelper import add_occluder_material, get_cargen_mesh
-from ..sollumz_properties import SollumType
+from ..sollumz_properties import SollumType, SollumzGame, set_import_export_current_game
 from ..sollumz_preferences import get_import_settings
 from ..cwxml.ymap import CMapData, OccludeModel, YMAP
 from ..tools.blenderhelper import create_blender_object, create_empty_object
@@ -278,6 +278,16 @@ def ymap_to_obj(ymap: CMapData):
 
 
 def import_ymap(filepath):
+    from ..ydr.rdr_build_files import is_rdr_map
+    if is_rdr_map(filepath):
+        # RDR2 maps go to the map editor, which keeps the file's own data
+        from . import rdr_map
+        set_import_export_current_game(SollumzGame.RDR)
+        _, entities, missing = rdr_map.import_map(bpy.context, filepath)
+        if missing:
+            logger.warning(f"{len(missing)} models could not be loaded and are shown as boxes: "
+                           f"{', '.join(missing[:8])}{'...' if len(missing) > 8 else ''}")
+        return
     ymap_xml: CMapData = YMAP.from_xml_file(filepath)
     found = False
     for obj in bpy.context.scene.objects:

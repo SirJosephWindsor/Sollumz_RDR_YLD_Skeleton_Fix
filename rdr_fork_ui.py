@@ -54,6 +54,7 @@ class SOLLUMZ_PT_rdr_fork_tools(_Sidebar, Panel):
         layout.operator("sollumz.rdr_retarget", icon="ARMATURE_DATA")
         layout.operator("sollumz.rdr_fix_face_bones", icon="BONE_DATA")
         layout.operator("sollumz.rdr_refresh_textures", icon="FILE_REFRESH")
+        layout.operator("sollumz.rdr_pack_textures", icon="PACKAGE")
         layout.prop(get_import_settings(), "rdr_use_mod_textures")
         layout.operator("sollumz.rdr_clear_texture_cache", icon="TRASH")
 
@@ -119,6 +120,7 @@ class SOLLUMZ_PT_rdr_fork_export(_Sidebar, Panel):
     def draw(self, context):
         settings = get_export_settings()
         col = self.layout.column()
+        col.prop(settings, "rdr_build_files")
         col.prop(settings, "rdr_preserve_imported_tangents")
         for name in ("rdr_cloth_rebind", "rdr_cloth_sim_mode"):
             col.label(text=settings.bl_rna.properties[name].name)

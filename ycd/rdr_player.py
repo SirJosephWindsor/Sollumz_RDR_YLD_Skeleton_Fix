@@ -32,6 +32,7 @@ from ..ydd import rdr_face_bones
 from ..ydr import rdr_expressions as rx
 from ..ydr import rdr_expressions_ui as sliders
 from . import rdr_player_data as data
+from . import rdr_player_props as props
 
 ACTION_PREFIX = "SZ Player "
 STATE_PROP = "sz_rdr_player"         # on the armature: what to put back on Stop
@@ -512,6 +513,13 @@ def apply(context, arm, layers: dict) -> dict:
             state.update(_remember(other, scene))
             if frame_range:         # the scene's range is the player's by now
                 state["range"] = frame_range
+    # the props go on first: the bones they hang on get curves, and their own cloth is hidden
+    shown, problems = [], []
+    layer = layers.get("body") or layers.get("face")
+    if settings.props and layer:
+        shown, problems = props.show(context, arms, *layer)
+    else:
+        props.remove(scene)
     # the cloth sim helpers do not move and would hang in the air: hidden until Stop
     hidden = {name for s in states for name in s.get("hidden", [])}
     for obj in scene.objects:
@@ -525,6 +533,7 @@ def apply(context, arm, layers: dict) -> dict:
         other[STATE_PROP] = json.dumps(state)
     settings.target = arm
     _assign(context, arms)
+    counts["props"], counts["prop problems"] = shown, problems
     return counts
 
 
@@ -622,6 +631,7 @@ def _assign(context, arms: list):
             anim.action = action
             if bpy.app.version >= (4, 4, 0) and anim.action_slot is None and len(action.slots):
                 anim.action_slot = action.slots[0]
+    props.timing(frames, step)
     scene.frame_start = 1
     scene.frame_end = max(int(round(1 + (frames - 1) * step)), 2)
     scene.frame_set(1)
@@ -632,6 +642,7 @@ def stop(context, arm):
     scene = context.scene
     if context.screen is not None and context.screen.is_animation_playing:
         bpy.ops.screen.animation_cancel(restore_frame=False)
+    props.remove(scene)
     group = _state(arm).get("group")
     arms = [o for o in scene.objects if o.type == "ARMATURE" and group and _state(o).get("group") == group] or [arm]
     states = [_state(a) for a in arms]
@@ -690,6 +701,13 @@ def play_clip(context, path: str, clip: str) -> str:
     text = f"Playing {clip}"
     if counts.get("face") and not counts["face bones"]:
         text += ". No face bones here (import the head with Import External Skeleton on)"
+    if context.scene.sz_rdr_anim.props:
+        if counts.get("props"):
+            text += f". Holding {', '.join(counts['props'])}"
+        elif not counts.get("prop problems"):
+            text += ". The game lists no prop for this clip"
+        if counts.get("prop problems"):
+            text += f". Prop not shown ({'; '.join(counts['prop problems'])})"
     loose = _left_behind(context)
     context.scene.sz_rdr_anim.loose = len(loose)
     if loose:
@@ -842,6 +860,9 @@ class RDRAnimSettings(PropertyGroup):
     message: StringProperty()
     failed: BoolProperty()
     loose: IntProperty()         # visible meshes the last clip could not move fully
+    props: BoolProperty(name="Props", default=False, update=_on_option,
+                        description="Put what the clip's ped holds in their hands (bottle, cigarette, broom ...). "
+                                    "The models are taken from the game and removed on Stop")
 
 
 # ---- operators -------------------------------------------------------------------------
@@ -1033,7 +1054,9 @@ class SOLLUMZ_PT_rdr_anim_player(Panel):
         row = layout.row(align=True)
         row.prop(settings, "loop", toggle=True, icon="FILE_REFRESH")
         row.prop(settings, "faces", toggle=True, icon="USER")
-        layout.row().prop(settings, "root_motion", toggle=True, icon="CON_FOLLOWPATH")
+        row = layout.row(align=True)
+        row.prop(settings, "root_motion", toggle=True, icon="CON_FOLLOWPATH")
+        row.prop(settings, "props", toggle=True, icon="MESH_CYLINDER")
 
 
 def _wrap(text: str, width: int) -> list[str]:

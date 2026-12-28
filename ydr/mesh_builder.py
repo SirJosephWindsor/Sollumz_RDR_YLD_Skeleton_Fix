@@ -295,7 +295,8 @@ class MeshBuilder:
         indices = self.vertex_arr["BlendIndices"]
         create_weights(weights, indices)
 
-        if game == SollumzGame.RDR:
+        # a second set of four influences; some cloth props have only the first
+        if game == SollumzGame.RDR and "BlendWeights1" in self.vertex_arr.dtype.names:
             weights2 = self.vertex_arr["BlendWeights1"] / 255
             indices2 = self.vertex_arr["BlendIndices1"]
             create_weights(weights2, indices2)
