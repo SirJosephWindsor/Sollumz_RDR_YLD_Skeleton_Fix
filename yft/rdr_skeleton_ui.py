@@ -10,6 +10,7 @@ Two kinds of armature:
 import copy
 import os
 import re
+from functools import lru_cache
 from typing import Optional
 from xml.etree import ElementTree as ET
 
@@ -579,7 +580,9 @@ class SOLLUMZ_OT_rdr_skeleton_add_bone(_Full, Operator):
         return {"FINISHED"}
 
 
+@lru_cache(maxsize=16)
 def _donor_bones(name: str) -> list:
+    """Kept once read: the Bone list asks for them on every redraw, and unpacking one takes half a second."""
     data = library.load_skeleton_xml(name)
     root = patch.parse_template(data) if data else None
     return sk.bones(root) if root is not None else []
