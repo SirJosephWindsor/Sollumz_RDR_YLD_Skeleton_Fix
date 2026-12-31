@@ -265,6 +265,17 @@ class SOLLUMZ_OT_export_assets(bpy.types.Operator, TimedOperator):
                     logger.info("No Sollumz objects in the scene to export!")
                 return {"CANCELLED"}
 
+            # "coat" and "coat.001" are both written as coat: one would silently replace the other
+            written = {}
+            for obj in objs:
+                written.setdefault((obj.sollum_type, remove_number_suffix(obj.name.lower())), []).append(obj.name)
+            clashes = [names for names in written.values() if len(names) > 1]
+            if clashes:
+                for names in clashes:
+                    logger.error(f"Nothing was exported: {' and '.join(sorted(names))} would be written to the same "
+                                 "file. Rename one of them, or export them one at a time.")
+                return {"CANCELLED"}
+
             any_warnings_or_errors = False
             build_files = export_settings.rdr_build_files
             exported_xml = []

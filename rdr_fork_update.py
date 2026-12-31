@@ -20,7 +20,7 @@ from bpy.types import Operator
 from . import logger
 
 PKG_ID = "sollumz_rdr_dev"
-INDEX_URL = ("https://raw.githubusercontent.com/SirJosephWindsor/Sollumz_RDR_YLD_Skeleton_Fix/"
+INDEX_URL = ("https://raw.githubusercontent.com/SirJosephWindsor/Ultimate_Sollumz_RDR_YLD_Skeleton_Fix/"
              "sirjoseph/.github/index.json")
 DOWNLOADS = "https://github.com/SirJosephWindsor/"      # nothing else is downloaded
 

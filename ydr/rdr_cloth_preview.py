@@ -21,8 +21,9 @@ from bpy.types import Operator, PropertyGroup
 from .. import logger
 from ..sollumz_properties import SollumType
 from . import rdr_cloth_sim_build as build
-from .rdr_cloth_binding import (compute_cloth_bindings, find_cloth_sim_for_drawable, mesh_point_neighbors,
-                                reconstruct_bound_positions)
+from .rdr_cloth_binding import (EDIT_TOLERANCE, _original_state_cache, cloth_sim_positions_and_tris,
+                                compute_cloth_bindings, find_cloth_sim_for_drawable, mesh_point_neighbors,
+                                original_cloth_state, reconstruct_bound_positions)
 
 PREVIEW_PROP = "sz_cloth_preview"           # on the copies
 HIDDEN_PROP = "sz_cloth_preview_hidden"     # on what they stand in for
@@ -34,6 +35,9 @@ DAMPING = 0.99          # of the speed, per substep
 DRAG = 1.2              # how fast a free point takes the air's speed, per second
 GAP = 0.05              # a mesh edge opening by more than this shows in game as a split
 CHECK_FPS = 30.0
+STAND_SECONDS = 6.0
+# the way the air travels, by where the wind comes from (the figure faces -Y, its left is +X)
+WIND_FROM = {"FRONT": (0.0, 1.0, 0.0), "BACK": (0.0, -1.0, 0.0), "LEFT": (-1.0, 0.0, 0.0), "RIGHT": (1.0, 0.0, 0.0)}
 ARMS_DOWN = math.radians(36)    # the skeleton stands with its arms out
 
 # seconds per stride pair, thigh / knee / arm swing in degrees, lean, speed m/s, elbow bend
@@ -109,6 +113,10 @@ def turning(skeleton: Skeleton, time: float) -> np.ndarray:
 
 def _moves(skeleton: Skeleton, motion: str, fps: float, settle: int = 2, strides: int = 4) -> tuple[list, int]:
     """(poses, frames at the start that are only there to get going) of a built-in motion."""
+    if motion == "STAND":
+        lead = int(fps * settle)
+        arms = {"SKEL_L_UpperArm": [(1, ARMS_DOWN)], "SKEL_R_UpperArm": [(1, -ARMS_DOWN)]}
+        return [skeleton.pose(arms, np.eye(4))] * (lead + int(STAND_SECONDS * fps)), lead
     if motion == "TURN":
         lead = int(fps * settle * 0.75)
         return [turning(skeleton, max(i - lead, 0) / fps) for i in range(lead + int(3.0 * fps))], lead
@@ -119,10 +127,17 @@ def _moves(skeleton: Skeleton, motion: str, fps: float, settle: int = 2, strides
 
 
 def _air(motion: str, speed: float = 0.0) -> np.ndarray:
-    """The air the cloth meets: from the front, as fast as the character moves."""
+    """The air the cloth meets by moving: from the front, as fast as the character moves."""
     if motion in GAITS:
         speed = GAITS[motion][5]
-    return np.array([0.0, 0.0 if motion == "TURN" else speed, 0.0])
+    return np.array([0.0, 0.0 if motion in ("STAND", "TURN") else speed, 0.0])
+
+
+def _gusty(wind: np.ndarray, gusts: float, time: float, at: np.ndarray) -> np.ndarray:
+    """The wind at each point: it swells and drops, and ripples across the cloth."""
+    swell = np.sin(2 * math.pi * (time / 2.3 + at[:, 2] * 0.4))
+    ripple = np.sin(2 * math.pi * (time * 1.7 - at[:, 2] * 1.5 + at[:, 0] * 2.0))
+    return wind * (1.0 + gusts * (0.6 * swell + 0.4 * ripple))[:, None]
 
 
 # ---- the cloth -----------------------------------------------------------------------------
@@ -174,8 +189,10 @@ class Cloth:
                 x[inside] += away[inside] * ((radius[inside] - distance[inside])
                                              / np.maximum(distance[inside], 1e-9))[:, None]
 
-    def run(self, skeleton: Skeleton, poses: list, fps: float, wind: np.ndarray) -> np.ndarray:
-        """poses: one (bones, 4, 4) per frame. Returns (frames, n, 3)."""
+    def run(self, skeleton: Skeleton, poses: list, fps: float, air: np.ndarray, wind: np.ndarray = None,
+            gusts: float = 0.0) -> np.ndarray:
+        """poses: one (bones, 4, 4) per frame. air: met by moving. wind: the weather's, gusts 0..1.
+        Returns (frames, n, 3)."""
         h = 1.0 / (fps * SUBSTEPS)
         x = self.skinned(poses[0])
         previous = x.copy()
@@ -187,7 +204,10 @@ class Cloth:
             for step in range(1, SUBSTEPS + 1):
                 goal = last + (target - last) * (step / SUBSTEPS)
                 speed = (x - previous) / h * DAMPING
-                speed += (GRAVITY + DRAG * (wind - speed)) * h
+                blowing = air
+                if wind is not None:
+                    blowing = air + _gusty(wind, gusts, (frame + step / SUBSTEPS) / fps, self.rest)
+                speed += (GRAVITY + DRAG * (blowing - speed)) * h
                 previous = x.copy()
                 x = x + speed * h
                 x[self.pinned] = goal[self.pinned]
@@ -405,11 +425,38 @@ def donor_cloth(donor, rest: np.ndarray, skeleton: Skeleton, armature) -> Cloth:
                  _on_bones(_yld_capsules(donor.item), skeleton, armature), weights, bones)
 
 
+def _as_exported(mesh, mask: np.ndarray, weights: np.ndarray, indices: np.ndarray, sim_obj, tris):
+    """Export writes the binding saved on a vertex that has not moved, unless the simulation
+    was edited (VertexBufferBuilder._rebind_cloth_vertices): show those, not freshly made ones."""
+    from types import SimpleNamespace
+
+    from .rdr_cloth_tools import positions_of
+    from .vertex_buffer_builder import VertexBufferBuilder
+
+    saved = VertexBufferBuilder._stored_cloth_bindings(SimpleNamespace(mesh=mesh), len(mesh.vertices))
+    if saved is None:
+        return
+    _original_state_cache.pop(sim_obj.name, None)           # it may have changed since last time
+    original = original_cloth_state(sim_obj)
+    now = cloth_sim_positions_and_tris(sim_obj)[0]
+    if original is not None and (original[0].shape != now.shape or np.abs(original[0] - now).max() > EDIT_TOLERANCE):
+        return
+    usable, saved_w, saved_i, co = saved
+    keep = usable & (np.linalg.norm(positions_of(mesh) - co, axis=1) <= EDIT_TOLERANCE)
+    there = {tuple(sorted(t)) for t in np.asarray(tris).tolist()}
+    keep &= np.array([tuple(sorted(t)) in there for t in saved_i[:, 1:].tolist()])
+    rows = np.nonzero(mask)[0]
+    weights[keep[rows]] = saved_w[rows][keep[rows]]
+    indices[keep[rows]] = saved_i[rows][keep[rows]]
+
+
 class Mesh:
     """A drawable model's high mesh: what follows the bones and what follows the cloth."""
 
-    def __init__(self, obj, skeleton: Skeleton, armature, sim_rest, tris, driven: bool, bound=None):
-        """bound: (mask, weights, indices) of a binding that is not on the mesh yet."""
+    def __init__(self, obj, skeleton: Skeleton, armature, sim_rest, tris, driven: bool, bound=None,
+                 sim_obj=None):
+        """bound: (mask, weights, indices) of a binding that is not on the mesh yet.
+        sim_obj: the simulation in the scene, so the bindings saved on the mesh are used as in export."""
         from .rdr_cloth_tools import cloth_area, edges_of, high_mesh, positions_of
 
         self.obj = obj
@@ -439,6 +486,8 @@ class Mesh:
                 neighbors = mesh_point_neighbors(self.rest, self.edges, self.mask)
                 self.cloth_w, self.cloth_i, _ = compute_cloth_bindings(self.rest[self.mask], sim_rest, tris,
                                                                        neighbors)
+                if sim_obj is not None:
+                    _as_exported(mesh, self.mask, self.cloth_w, self.cloth_i, sim_obj, tris)
         near = self.edges[self.mask[self.edges].any(axis=1)] if self.mask.any() else self.edges[:0]
         self.cloth_edges = near
         self.lengths = np.linalg.norm(self.rest[near[:, 0]] - self.rest[near[:, 1]], axis=1)
@@ -516,7 +565,8 @@ def _motion(context, skeleton: Skeleton, armature, motion: str) -> tuple[list, i
     return _moves(skeleton, motion, fps)
 
 
-def bake(context, drawable_obj, motion: str, speed: float = 1.4) -> dict:
+def bake(context, drawable_obj, motion: str, speed: float = 1.4, wind: float = 0.0,
+         wind_from: str = "FRONT", gusts: float = 0.0) -> dict:
     """Work out the movement: {"meshes": [(Mesh, (frames, n, 3))], "sim": (frames, n, 3), "torn", "worst"}."""
     from .rdr_cloth_tools import apply_area, drawable_models
 
@@ -533,14 +583,15 @@ def bake(context, drawable_obj, motion: str, speed: float = 1.4) -> dict:
     cloth = load_cloth(sim_obj, skeleton, armature)
     poses, lead = _motion(context, skeleton, armature, motion)
     fps = context.scene.render.fps / context.scene.render.fps_base
-    run = cloth.run(skeleton, poses, fps, _air(motion, speed))
+    weather = np.array(WIND_FROM[wind_from]) * wind if wind > 0 else None
+    run = cloth.run(skeleton, poses, fps, _air(motion, speed), weather, gusts)
 
     own = set(drawable_models(drawable_obj))
     objects = list(own) + [o for o in _visible_models(context, armature) if o not in own]
     tris = build.mesh_triangles(sim_obj.data)
     meshes, growth = [], []
     for obj in objects:
-        mesh = Mesh(obj, skeleton, armature, cloth.rest, tris, obj in own)
+        mesh = Mesh(obj, skeleton, armature, cloth.rest, tris, obj in own, sim_obj=sim_obj)
         frames = np.empty((len(poses) - lead, len(mesh.rest), 3), dtype=np.float32)
         most = np.zeros(len(mesh.cloth_edges))
         for k, frame in enumerate(range(lead, len(poses))):
@@ -612,9 +663,10 @@ def stop(context=None):
         scene.frame_set(restore["was"])
 
 
-def play(context, drawable_obj, motion: str, speed: float = 1.4) -> dict:
+def play(context, drawable_obj, motion: str, speed: float = 1.4, wind: float = 0.0,
+         wind_from: str = "FRONT", gusts: float = 0.0) -> dict:
     stop(context)
-    result = bake(context, drawable_obj, motion, speed)
+    result = bake(context, drawable_obj, motion, speed, wind, wind_from, gusts)
     scene = context.scene
     armature = result["armature"]
 
@@ -659,6 +711,7 @@ def play(context, drawable_obj, motion: str, speed: float = 1.4) -> dict:
 
 class RDRClothPreviewSettings(PropertyGroup):
     motion: EnumProperty(name="Motion", default="WALK", items=(
+        ("STAND", "Stand Still", "Standing, to watch what the wind alone does"),
         ("WALK", "Walk", "Walking on the spot, with the air coming from the front"),
         ("RUN", "Run", "Running on the spot"),
         ("TURN", "Turn Around", "A quick half turn and back: shows the flare"),
@@ -666,12 +719,23 @@ class RDRClothPreviewSettings(PropertyGroup):
     ))
     speed: FloatProperty(name="Moving Speed", default=1.4, min=0.0, max=15.0,
                          description="How fast the character moves while playing an animation on the spot (m/s)")
+    wind: FloatProperty(name="Wind Strength", default=0.0, min=0.0, max=25.0,
+                        description="Wind speed in m/s: about 3 is a breeze, 8 is strong, 15 a storm. "
+                                    "For the preview only, nothing is written to the .yld")
+    wind_from: EnumProperty(name="Wind From", default="FRONT", items=(
+        ("FRONT", "From the Front", "Blowing into the character's face"),
+        ("BACK", "From Behind", "Blowing at the character's back"),
+        ("LEFT", "From the Left", "Blowing from the character's left"),
+        ("RIGHT", "From the Right", "Blowing from the character's right"),
+    ))
+    gusts: FloatProperty(name="Gusts", default=0.5, min=0.0, max=1.0, subtype="FACTOR",
+                         description="How much the wind swells, drops and ripples. 0 blows steadily")
 
 
 class SOLLUMZ_OT_rdr_cloth_preview(Operator):
     bl_idname = "sollumz.rdr_cloth_preview"
     bl_label = "Preview Cloth Movement"
-    bl_description = "Play how the cloth moves on a walking character"
+    bl_description = "Play how the cloth moves as the character walks, runs, turns or stands in the wind"
 
     action: StringProperty(default="PLAY", options={"SKIP_SAVE"})
 
@@ -691,7 +755,8 @@ class SOLLUMZ_OT_rdr_cloth_preview(Operator):
         settings = context.scene.sz_rdr_cloth_preview
         context.window.cursor_set("WAIT") if context.window else None
         try:
-            result = play(context, drawable, settings.motion, settings.speed)
+            result = play(context, drawable, settings.motion, settings.speed, settings.wind,
+                          settings.wind_from, settings.gusts)
         except ValueError as e:
             self.report({"ERROR"}, f"Cloth preview: {e}")
             return {"CANCELLED"}
@@ -715,6 +780,11 @@ def draw(layout, context):
     box.prop(settings, "motion", text="")
     if settings.motion == "CURRENT":
         box.prop(settings, "speed")
+    col = box.column(align=True)
+    col.prop(settings, "wind")
+    if settings.wind > 0:
+        col.prop(settings, "wind_from", text="")
+        col.prop(settings, "gusts")
     row = box.row(align=True)
     row.operator(SOLLUMZ_OT_rdr_cloth_preview.bl_idname, text="Restart" if _playing else "Play",
                  icon="PLAY").action = "PLAY"

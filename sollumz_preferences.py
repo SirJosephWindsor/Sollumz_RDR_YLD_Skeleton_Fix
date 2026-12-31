@@ -64,6 +64,14 @@ class SollumzExportSettings(PropertyGroup):
         update=_save_preferences_on_update
     )
 
+    rdr_check_compare: BoolProperty(
+        name="Compare With Game Items",
+        description="Export Check also shows each item's triangle count and texture size beside the game's "
+                    "own items of that kind",
+        default=False,
+        update=_save_preferences_on_update
+    )
+
     rdr_build_files: BoolProperty(
         name="Build Game Files",
         description=(

@@ -32,7 +32,7 @@
 > This is an **experimental** fork, actively in development.
 
 > [!TIP]
-> **New in 1.19:** a [map editor](#map-editor), opening game files directly, the [Asset Browser](#asset-browser), pictures in Import From Game, packed textures and a fix for custom cloth proxies.
+> **New in 1.20:** [Body Shape Weights](#faces-bodies-and-hats), [strap and rope cloth](#cloth-physics-yld), wind in the Movement Preview, [Showcase Render](#showcase-and-weather) and a [wear and weather preview](#showcase-and-weather).
 
 ![Sir Joseph next to the Fork Options panel](.github/images/fork-options.jpg)
 
@@ -46,8 +46,9 @@ Everything new lives in one place. Press **N** in the 3D view, open **Sollumz To
 | [**Asset Browser**](#asset-browser) | Drag game and mod models into any scene |
 | [**Map editor**](#map-editor) | Move, add and remove objects in the game's maps |
 | [**Make clothing**](#make-clothing) | A wizard, a clipping finder, hats and seams |
-| [**Cloth physics**](#cloth-physics-yld) | Fit, preview, edit or transfer YLD cloth |
-| [**Faces, bodies and hats**](#faces-bodies-and-hats) | Live expression sliders, YMT friendly |
+| [**Cloth physics**](#cloth-physics-yld) | Fit, preview, edit or transfer YLD cloth, straps and ropes |
+| [**Faces, bodies and hats**](#faces-bodies-and-hats) | Live expression sliders, YMT friendly, body shape weights |
+| [**Showcase and weather**](#showcase-and-weather) | Pictures for your mod page, wet, mud, blood and snow |
 | [**Animations**](#animations) | Play, create and retarget YCD animations |
 | [**Skeletons and gun positions**](#skeletons-and-gun-positions) | Move holsters, edit `meta_base` skeletons |
 | [**Guns**](#guns) | Swap parts or put your own gun in |
@@ -97,7 +98,8 @@ Everything new lives in one place. Press **N** in the 3D view, open **Sollumz To
 ![Cloth editing](.github/images/cloth.jpg)
 
 - **Fit Cloth From The Game:** one button gives your item the cloth of the game item shaped most like it, fitted to its length. It works on items that never had cloth.
-- **Movement Preview:** watch the cloth move while the character walks, runs or turns around, or plays any animation. It is a close likeness, not the game itself.
+- **Movement Preview:** watch the cloth move while the character walks, runs, turns around or stands in the wind, or plays any animation. You choose the wind's strength, direction and gusts. It is a close likeness, not the game itself.
+- **Straps and ropes:** **Make Strap Or Rope Cloth** lays a narrow simulation down a hanging part, such as a tie, a tassel, a cord or the loose end of a rope.
 - **Tear check:** finds where the mesh would split, before you start the game.
 - **Full YLD import:** single drawables and multi-drawable merges, with the right `.yld` found automatically.
 - **Edit it in Blender:** the physics grid, the visible mesh, or both together. Pin and unpin points, change point values and edit the collision capsules.
@@ -113,6 +115,19 @@ Everything new lives in one place. Press **N** in the 3D view, open **Sollumz To
 - **Expression sliders:** face, body and hat sliders that change the model live.
 - **YMT friendly:** load the values from a YMT, flip through its variations, undo, redo or go back to what the YMT had.
 - **Take them with you:** copy or save your values as a ready-to-paste `<expressions>` block.
+- **Body Shape Weights:** clothes that ignore the body sliders, such as cutscene or ported items, get the weights to follow them, from one button.
+
+![Body sliders before and after Add Body Shape Weights](.github/images/body-shape.jpg)
+
+### Showcase and weather
+
+![Showcase Render](.github/images/showcase.jpg)
+
+- **Showcase Render:** front, three quarter, side and back pictures of everything shown, a sheet of them, and an optional close-up and turning video. Your scene is left as it was.
+
+![Wet, mud, blood and snow](.github/images/wear.jpg)
+
+- **Wear & Weather:** see your clothing wet, muddy, bloody or snowed on, using the game's dirt and snow textures. A preview only: nothing is exported.
 
 ### Animations
 
@@ -144,7 +159,8 @@ Everything new lives in one place. Press **N** in the 3D view, open **Sollumz To
 - **Navmeshes (YNV):** import, edit, add special links, export and build the game `.ynv`.
 - **YTYP:** props and interiors import and export without losing data.
 - **Fragments (YFT):** export props with physics, and your skeleton edits are written to the file.
-- **Export Check:** finds what would break in game before you export, with Fix buttons for the easy ones.
+- **Export Check:** finds what would break in game before you export, with Fix buttons for the easy ones. It can also compare triangle counts and texture sizes with the game's own items.
+- **Safer exports:** export stops if two items would be written to the same file, and **Only Selected Items** sits in the fork's export settings.
 - **Build Game Files:** an export option that also writes the `.ydd`, `.ydr`, `.yft`, `.yld` and `.ybn` next to the XML.
 - **Nothing gets lost:** per-drawable and extra skeletons survive merged imports and exports, render flags are written correctly, and shader settings export the way the file had them.
 

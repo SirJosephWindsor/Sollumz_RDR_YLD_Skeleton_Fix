@@ -1,0 +1,139 @@
+{
+ "coat": {
+  "items": 24,
+  "triangles": [
+   4963,
+   8269
+  ],
+  "texture": [
+   512,
+   512
+  ]
+ },
+ "vest": {
+  "items": 24,
+  "triangles": [
+   4829,
+   5169
+  ],
+  "texture": [
+   512,
+   512
+  ]
+ },
+ "shirt": {
+  "items": 24,
+  "triangles": [
+   4990,
+   5558
+  ],
+  "texture": [
+   512,
+   1024
+  ]
+ },
+ "pants": {
+  "items": 24,
+  "triangles": [
+   4118,
+   5534
+  ],
+  "texture": [
+   512,
+   1024
+  ]
+ },
+ "chaps": {
+  "items": 17,
+  "triangles": [
+   4231,
+   13299
+  ],
+  "texture": [
+   512,
+   512
+  ]
+ },
+ "skirt": {
+  "items": 8,
+  "triangles": [
+   4713,
+   7906
+  ],
+  "texture": [
+   512,
+   512
+  ]
+ },
+ "hat": {
+  "items": 24,
+  "triangles": [
+   1479,
+   4900
+  ],
+  "texture": [
+   256,
+   1024
+  ]
+ },
+ "boots": {
+  "items": 24,
+  "triangles": [
+   2846,
+   4756
+  ],
+  "texture": [
+   512,
+   1024
+  ]
+ },
+ "gloves": {
+  "items": 16,
+  "triangles": [
+   5840,
+   6324
+  ],
+  "texture": [
+   512,
+   512
+  ]
+ },
+ "neckwear": {
+  "items": 24,
+  "triangles": [
+   912,
+   2596
+  ],
+  "texture": [
+   256,
+   512
+  ]
+ },
+ "belt": {
+  "items": 20,
+  "triangles": [
+   3603,
+   5088
+  ],
+  "texture": [
+   512,
+   512
+  ]
+ },
+ "hair": {
+  "items": 24,
+  "triangles": [
+   6269,
+   8688
+  ],
+  "texture": null
+ },
+ "beard": {
+  "items": 24,
+  "triangles": [
+   2054,
+   3281
+  ],
+  "texture": null
+ }
+}

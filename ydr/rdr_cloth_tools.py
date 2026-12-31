@@ -8,6 +8,7 @@ simulation in the .yld). This module is what the user works with:
 - fit: the grid of the game item shaped most like a drawable, stretched and fitted onto it
   (rdr_cloth_fit.py), with a check that the result does not split when the item walks;
 - cloth from scratch: a simulation mesh built from a painted part of any drawable;
+- straps and ropes: a narrow ladder down a hanging part (rdr_cloth_strap.py);
 - transfer: the cloth of a similar game item (or .yld file) put on a drawable.
 
 The last two write a complete cloth item, so what comes out is edited and exported exactly
@@ -34,6 +35,7 @@ from ..sollumz_helper import find_sollumz_parent
 from ..sollumz_properties import SollumType, SollumzGame
 from . import rdr_cloth_fit as fit
 from . import rdr_cloth_sim_build as build
+from . import rdr_cloth_strap as strap
 from .rdr_cloth_binding import (
     CLOTH_DRIVEN_ATTR,
     SAVED_SIM_TRIS_PROP,
@@ -56,6 +58,9 @@ CLOTH_SHADERS = {
 }
 BINDING_REACH = 0.01    # a binding that lands further than this from its vertex cannot be used
 BINDING_LIMIT = 0.03    # this far off, a vertex looks better left on the bones
+# game items whose capsules and values suit a hanging part: worn at the hips or legs, or higher up
+STRAP_DONORS = {"HIPS": "cs_micahbell_ms1_holster_belt_000", "HIPS_FEMALE": "cs_abigailroberts_fs1_belt_005",
+                "CHEST": "mp_ambient_cult_necklace_mr1_000"}
 
 
 # --------------------------------------------------------------------------------------------
@@ -372,9 +377,10 @@ def convert_to_cloth_shaders(obj, mesh, mask: np.ndarray) -> list:
 
 
 def create_cloth(context, drawable_obj, masks: dict, sim_verts: np.ndarray, sim_tris: np.ndarray,
-                 pinned: np.ndarray, skin: list, donor: Donor) -> dict:
+                 pinned: np.ndarray, skin: list, donor: Donor, allowed=None) -> dict:
     """Give the drawable a cloth item made of this simulation mesh, on these vertices
-    (masks: object name -> bool per high vertex). skin: per sim vertex {bone group: weight}."""
+    (masks: object name -> bool per high vertex). skin: per sim vertex {bone group: weight}.
+    allowed: optional function (points, sim triangles) -> which triangles each point may follow."""
     from .mesh_builder import MeshBuilder
 
     models = [o for o in drawable_models(drawable_obj) if o.name in masks and masks[o.name].any()]
@@ -439,7 +445,8 @@ def create_cloth(context, drawable_obj, masks: dict, sim_verts: np.ndarray, sim_
         for _ in range(2):
             points = positions[mask]
             neighbors = mesh_point_neighbors(positions, edges_of(target), mask)
-            weights, indices, _ = compute_cloth_bindings(points, verts, tris, neighbors)
+            weights, indices, _ = compute_cloth_bindings(points, verts, tris, neighbors,
+                                                         allowed(points, tris) if allowed else None)
             error = np.linalg.norm(reconstruct_bound_positions(weights, indices, verts) - points, axis=1)
             if not (error > BINDING_LIMIT).any():
                 break
@@ -660,6 +667,124 @@ def cloth_from_area(context, drawable_obj, donor_source: str, sim_vertices: int 
         tree = _tree(positions)
         skin = [weights[tree.find(v)[1]] for v in verts]
     return create_cloth(context, drawable_obj, masks, verts, tris, pinned, skin, donor)
+
+
+# ---- a strap or rope -----------------------------------------------------------------------------
+
+def _fine_surface(models: list, masks: dict, attach: np.ndarray, edge: float) -> tuple:
+    """(points, triangles, held) of the masked faces welded and cut to edges no longer than edge."""
+    bm = bmesh.new()
+    flag = bm.verts.layers.float.new("held")
+    near = _tree(attach) if len(attach) else None
+    for obj in models:
+        mask = masks.get(obj.name)
+        if mask is None or not mask.any():
+            continue
+        mesh = high_mesh(obj)
+        co = positions_of(mesh)
+        made = {}
+        for polygon in mesh.polygons:
+            if not all(mask[v] for v in polygon.vertices):
+                continue
+            corners = []
+            for v in polygon.vertices:
+                if v not in made:
+                    made[v] = bm.verts.new(co[v])
+                    made[v][flag] = 1.0 if near is not None and near.find(co[v])[2] < 1e-3 else 0.0
+                corners.append(made[v])
+            try:
+                bm.faces.new(corners)
+            except ValueError:
+                pass                                # the same face twice
+    if not bm.faces:
+        bm.free()
+        raise ValueError("the painted area covers no whole faces")
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=0.0005)     # UV and normal seams
+    bmesh.ops.triangulate(bm, faces=bm.faces)
+    for _ in range(8):
+        long_edges = [e for e in bm.edges if e.calc_length() > edge]
+        if not long_edges or len(bm.verts) > 40000:
+            break
+        bmesh.ops.subdivide_edges(bm, edges=long_edges, cuts=1)
+        bmesh.ops.triangulate(bm, faces=bm.faces)
+    bm.verts.index_update()
+    points = np.array([v.co for v in bm.verts], dtype=np.float64)
+    faces = np.array([[v.index for v in f.verts] for f in bm.faces], dtype=np.int64)
+    held = np.array([v[flag] > 0.99 for v in bm.verts])
+    bm.free()
+    return points, faces, held
+
+
+def _strap_donor(drawable_obj, skin: list, pinned: np.ndarray) -> str:
+    """Which game item's capsules fit where this one is held."""
+    votes = {}
+    for entry, held in zip(skin, pinned):
+        if held:
+            for bone, weight in entry.items():
+                votes[bone] = votes.get(bone, 0.0) + weight
+    top = max(votes, key=votes.get) if votes else ""
+    if any(part in top.upper() for part in ("NECK", "HEAD", "CLAVICLE", "SPINE2", "SPINE3", "SPINE4", "SPINE5")):
+        return STRAP_DONORS["CHEST"]
+    female = any(tag in drawable_obj.name.lower() for tag in ("_fr1_", "_fs1_"))
+    return STRAP_DONORS["HIPS_FEMALE" if female else "HIPS"]
+
+
+def strap_cloth(context, drawable_obj, donor_source: str = "", spacing: float = 0.04,
+                looseness: float = 1.5) -> dict:
+    """Cloth for a hanging part: the painted area, or the whole item when nothing is marked."""
+    from . import rdr_cloth_values as values
+
+    models = drawable_models(drawable_obj)
+    if not models:
+        raise ValueError("select a drawable")
+    for obj in models:
+        apply_area(obj)
+    masks = {o.name: cloth_area(high_mesh(o)) for o in models}
+    if not any(m.any() for m in masks.values()):
+        masks = {o.name: np.ones(len(high_mesh(o).vertices), dtype=bool) for o in models}
+    attach = _attachment_points(models, masks)
+    points, faces, held = _fine_surface(models, masks, attach, spacing / 3)
+    grid = strap.strap_grid(points, faces, held, spacing)
+    verts, tris, pinned = grid["verts"], grid["tris"], grid["pinned"]
+
+    positions, weights = _mesh_skin(drawable_obj, masks)
+    if not len(positions):
+        positions, weights = _mesh_skin(drawable_obj)
+    if not len(positions):
+        raise ValueError("the item has no bone weights: weight it to the bone it hangs from first")
+    tree = _tree(positions)
+    skin = [weights[tree.find(v)[1]] for v in verts]
+
+    donor = load_donor(donor_source or _strap_donor(drawable_obj, skin, pinned))
+    order = np.r_[np.nonzero(pinned)[0], np.nonzero(~pinned)[0]]          # pinned points go first
+    surface = _tree(points)
+
+    def own_strip(vertices, sim_tris):
+        # each vertex follows the stretch of strip laid along it, not a loop that runs close beside it
+        home = grid["home"][[surface.find(v)[1] for v in vertices]]
+        rungs = order[sim_tris] // 2
+        return (rungs[None] == home[:, None, None]).any(axis=2)
+
+    result = create_cloth(context, drawable_obj, masks, verts, tris, pinned, skin, donor, own_strip)
+
+    # the values of this shape, not of the donor's points that happened to be nearest
+    sim_obj = result["sim"]
+    values.ensure_point_values(sim_obj)
+    radius = strap.swing_radius(grid["along"][order], pinned[order], looseness)
+    for key, given in (("pin_radius", radius), ("weight", np.zeros(len(order)))):
+        name = values.VALUES[key][0]
+        attribute = sim_obj.data.attributes.get(name) or sim_obj.data.attributes.new(name, "FLOAT", "POINT")
+        attribute.data.foreach_set("value", given.astype(np.float32))
+    root = ET.fromstring(sim_obj["sz_cloth_yld_source"])
+    for item in root.find("Clothes"):
+        if (item.findtext("Name") or "").strip() == result["name"]:
+            values.write_point_values(item.find("Controller"), sim_obj)
+    text = ET.tostring(root, encoding="unicode")
+    sim_obj["sz_cloth_yld_source"] = text
+    with open(sim_obj["sz_cloth_yld_path"], "w", encoding="utf-8") as f:
+        f.write(text)
+    result["widest"] = grid["widest"]
+    return result
 
 
 # ---- from a similar item -----------------------------------------------------------------------
@@ -892,7 +1017,7 @@ def check_cloth_tearing(drawable_obj) -> dict:
         try:
             skeleton = preview.Skeleton(armature)
             cloth = preview.load_cloth(sim_obj, skeleton, armature)
-            moving = [preview.Mesh(o, skeleton, armature, cloth.rest, tris, True) for o in models]
+            moving = [preview.Mesh(o, skeleton, armature, cloth.rest, tris, True, sim_obj=sim_obj) for o in models]
             return preview.pull_apart(skeleton, cloth, moving)
         except ValueError as e:
             logger.warning(f"Cloth: cannot simulate the movement ({e}), only swinging it")
@@ -1010,6 +1135,44 @@ class SOLLUMZ_OT_rdr_cloth_create(_DrawableOperator, Operator):
             self.report({"ERROR"}, f"Cloth: {e}")
             return {"CANCELLED"}
         self.report({"WARNING" if result["unreachable"] or result["shaderless"] else "INFO"}, _summary(result))
+        return {"FINISHED"}
+
+
+class SOLLUMZ_OT_rdr_cloth_strap(_DrawableOperator, Operator):
+    bl_idname = "sollumz.rdr_cloth_strap"
+    bl_label = "Make Strap Or Rope Cloth"
+    bl_description = ("Cloth for something that hangs (a strap, tie, tassel, cord, rope end): a narrow grid down "
+                      "the painted area, or the whole item if nothing is painted. Held where it joins the rest, "
+                      "or by its top. Replaces any cloth the item has")
+    bl_options = {"REGISTER", "UNDO"}
+
+    spacing: FloatProperty(name="Segment Length", default=0.04, min=0.015, max=0.15, unit="LENGTH",
+                           description="Length of one link of the chain: shorter bends more finely")
+    looseness: FloatProperty(name="Looseness", default=1.5, min=0.05, max=3.0,
+                             description="How far it may swing from its shape. 1.5 is like the game's neckties, "
+                                         "about 0.2 keeps a coil in its shape")
+    donor: StringProperty(
+        name="Collisions From", search=_search_names, search_options={"SUGGESTION"},
+        description="Leave empty to pick by where it is held. Or a game item with cloth (or a .yld file) "
+                    "whose collision capsules to use")
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self, width=420)
+
+    def execute(self, context):
+        if context.active_object.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        try:
+            result = strap_cloth(context, drawable_of(context.active_object), self.donor.strip(), self.spacing,
+                                 self.looseness)
+        except ValueError as e:
+            self.report({"ERROR"}, f"Cloth: {e}")
+            return {"CANCELLED"}
+        text = _summary(result)
+        wide = result["widest"] > strap.WIDE
+        if wide:
+            text += ". Parts of it are very wide for a strap: Fit Cloth From The Game suits garments better"
+        self.report({"WARNING" if wide or result["unreachable"] or result["shaderless"] else "INFO"}, text)
         return {"FINISHED"}
 
 
@@ -1318,6 +1481,7 @@ class SOLLUMZ_PT_rdr_cloth_tools(Panel):
         col = layout.column(align=True)
         col.operator(SOLLUMZ_OT_rdr_cloth_fit.bl_idname, icon="MOD_CLOTH")
         col.operator(SOLLUMZ_OT_rdr_cloth_transfer.bl_idname, icon="PASTEDOWN")
+        col.operator(SOLLUMZ_OT_rdr_cloth_strap.bl_idname, icon="CURVE_PATH")
         col.operator(SOLLUMZ_OT_rdr_cloth_create.bl_idname, text="Make Cloth From Scratch", icon="ADD")
         if sim is not None:
             layout.operator(SOLLUMZ_OT_rdr_cloth_tear_check.bl_idname, icon="VIEWZOOM")

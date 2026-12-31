@@ -120,6 +120,9 @@ class SOLLUMZ_PT_rdr_fork_export(_Sidebar, Panel):
     def draw(self, context):
         settings = get_export_settings()
         col = self.layout.column()
+        col.prop(settings, "limit_to_selected", text="Only Selected Items")
+        if not settings.limit_to_selected:
+            col.label(text="Export writes every item in the scene.", icon="INFO")
         col.prop(settings, "rdr_build_files")
         col.prop(settings, "rdr_preserve_imported_tangents")
         for name in ("rdr_cloth_rebind", "rdr_cloth_sim_mode"):

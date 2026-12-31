@@ -22,10 +22,11 @@ from bpy.types import Operator, Panel, PropertyGroup
 from .. import logger
 from ..lods import operates_on_lod_level
 from ..sollumz_helper import find_sollumz_parent
+from . import rdr_item_compare
 from ..sollumz_properties import LODLevel, MaterialType, SollumType, SollumzGame, SOLLUMZ_UI_NAMES, \
     set_import_export_current_game
 
-ERROR, WARNING = "ERROR", "WARNING"
+ERROR, WARNING, INFO = "ERROR", "WARNING", "INFO"      # INFO: a figure to know, nothing wrong
 
 # Vertices one exported geometry can index: the game's index buffers are 16-bit.
 MAX_GEOMETRY_VERTICES = 65535
@@ -438,8 +439,9 @@ def _check_lod(model, lod_level, problems: list, state: dict):
                     _is_game_drawable(state["drawable"].name))
 
 
-def check(target: bpy.types.Object, rebind_mode: str = "AUTO") -> list[Problem]:
-    """Every problem found in the drawable or dictionary, errors first."""
+def check(target: bpy.types.Object, rebind_mode: str = "AUTO", compare: bool = False) -> list[Problem]:
+    """Every problem found in the drawable or dictionary, errors first. compare: also set each item's
+    weight beside the game's (rdr_item_compare)."""
     from .ydrexport import get_model_objs
 
     set_import_export_current_game(SollumzGame.RDR)
@@ -469,7 +471,10 @@ def check(target: bpy.types.Object, rebind_mode: str = "AUTO") -> list[Problem]:
                 if lod_level == LODLevel.VERYHIGH or model.sz_lods.get_lod(lod_level).mesh is None:
                     continue
                 _check_lod(model, lod_level, problems, state)
-    problems.sort(key=lambda p: p.severity != ERROR)
+        if compare and models:
+            for heavy, title, detail in rdr_item_compare.compare(drawable.name, models):
+                problems.append(Problem(WARNING if heavy else INFO, title, detail, models[0].name))
+    problems.sort(key=lambda p: (ERROR, WARNING, INFO).index(p.severity))
     return problems
 
 
@@ -555,7 +560,8 @@ class SOLLUMZ_OT_rdr_export_check(Operator):
         from ..sollumz_preferences import get_export_settings
 
         target = check_target(context)
-        problems = check(target, getattr(get_export_settings(), "rdr_cloth_rebind", "AUTO"))
+        settings = get_export_settings()
+        problems = check(target, getattr(settings, "rdr_cloth_rebind", "AUTO"), settings.rdr_check_compare)
         wm = context.window_manager
         wm.sz_rdr_check_problems.clear()
         _ELEMENTS.clear()
@@ -571,11 +577,12 @@ class SOLLUMZ_OT_rdr_export_check(Operator):
         wm.sz_rdr_check_index = 0
 
         errors = sum(p.severity == ERROR for p in problems)
-        if not problems:
+        found = sum(p.severity != INFO for p in problems)
+        if not found:
             self.report({"INFO"}, f"'{target.name}': no problems found")
         else:
             self.report({"WARNING"}, f"'{target.name}': {_count(errors, 'error', 'errors')}, "
-                                     f"{_count(len(problems) - errors, 'warning', 'warnings')} "
+                                     f"{_count(found - errors, 'warning', 'warnings')} "
                                      f"(see RDR2 Export Check)")
         return {"FINISHED"}
 
@@ -638,11 +645,14 @@ class SOLLUMZ_PT_rdr_export_check(Panel):
         self.layout.label(text="", icon="CHECKMARK")
 
     def draw(self, context):
+        from ..sollumz_preferences import get_export_settings
+
         layout = self.layout
         wm = context.window_manager
         row = layout.row()
         row.scale_y = 1.2
         row.operator(SOLLUMZ_OT_rdr_export_check.bl_idname, icon="CHECKMARK")
+        layout.prop(get_export_settings(), "rdr_check_compare")
         if not wm.sz_rdr_check_target:
             layout.label(text="Select part of an RDR2 item, then check it.", icon="INFO")
             return
@@ -659,7 +669,7 @@ class SOLLUMZ_PT_rdr_export_check(Panel):
         for i, item in enumerate(items):
             box = col.box()
             head = box.row()
-            head.label(text=item.title, icon="CANCEL" if item.severity == ERROR else "ERROR")
+            head.label(text=item.title, icon={ERROR: "CANCEL", INFO: "INFO"}.get(item.severity, "ERROR"))
             if item.object_name:
                 head.operator(SOLLUMZ_OT_rdr_export_check_select.bl_idname,
                               text=f"Show ({item.count})" if item.count else "Show").index = i

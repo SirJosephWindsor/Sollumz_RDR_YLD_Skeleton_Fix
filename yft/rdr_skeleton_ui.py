@@ -616,13 +616,15 @@ def _donor_items(self, context):
     return _DONOR_ITEMS
 
 
-def add_bones_from(context, arm, donor_name: str, wanted: str, children: bool) -> tuple[list, list]:
+def add_bones_from(context, arm, donor_name: str, wanted, children: bool) -> tuple[list, list]:
     """Copy bones arm lacks from a built-in skeleton, under the parents they have there. wanted: a
-    bone name or "*". Returns (added names, [(name, why not)])."""
+    bone name, a set of names, or "*". Returns (added names, [(name, why not)])."""
     donor = _donor_bones(donor_name)
     missing = {b.index for b in _missing(arm, donor)}
     if wanted == "*":
         chosen = set(missing)
+    elif isinstance(wanted, set):
+        chosen = {b.index for b in donor if b.name in wanted and b.index in missing}
     else:
         start = next((b.index for b in donor if b.name == wanted and b.index in missing), None)
         if start is None:

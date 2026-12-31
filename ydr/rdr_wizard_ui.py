@@ -208,7 +208,7 @@ class SOLLUMZ_OT_rdr_wizard_check(_Step, Operator):
         except RuntimeError as e:
             return self._fail(str(e))
         wm = context.window_manager
-        lines = [("CANCEL" if p.severity == "ERROR" else "ERROR", p.title) for p in wm.sz_rdr_check_problems]
+        lines = [({"ERROR": "CANCEL", "INFO": "INFO"}.get(p.severity, "ERROR"), p.title) for p in wm.sz_rdr_check_problems]
         _note(item, "check", lines[:6] + [("INFO", "Details under RDR2 Export Check")] if lines
               else [("CHECKMARK", "No problems found")])
         return {"FINISHED"}

@@ -131,7 +131,7 @@ def _pick_triangle(closest_row, recon_row, allowed=None):
     return best
 
 
-def compute_cloth_bindings(points: NDArray, sim_verts: NDArray, sim_tris: NDArray, neighbors=None):
+def compute_cloth_bindings(points: NDArray, sim_verts: NDArray, sim_tris: NDArray, neighbors=None, allowed=None):
     """Bind render-mesh points to the simulation mesh.
 
     points: (n, 3) vertex positions, in the same space as sim_verts.
@@ -139,6 +139,8 @@ def compute_cloth_bindings(points: NDArray, sim_verts: NDArray, sim_tris: NDArra
     sim_tris: (t, 3) simulation triangle vertex indices (VerletCloth1 Unknown160).
     neighbors: optional, for each point the indices of the points it shares a mesh edge
         with. Used to keep every point on the same piece of cloth as its neighbours.
+    allowed: optional (n, t) bool, the triangles each point may follow. For strips that run close
+        beside each other (loops of a rope). A point with none allowed may follow any.
 
     Returns (weights uint8 (n, 4), indices uint32 (n, 4), distances float (n,)).
     distances is how far each point is from the triangle it was bound to; large
@@ -172,7 +174,11 @@ def compute_cloth_bindings(points: NDArray, sim_verts: NDArray, sim_tris: NDArra
     # everything -- weights are clamped to the triangle, the distance to +-5 cm -- so for the
     # rare vertex the nearest triangle cannot reproduce, take the one that puts it back
     # closest to where it was.
-    best = np.array([_pick_triangle(closest[i], recon_err[i]) for i in range(n_pts)], dtype=np.int64)
+    may = np.ones((n_pts, n_tris), dtype=bool)
+    if allowed is not None:
+        may = np.asarray(allowed, dtype=bool).reshape((n_pts, len(sim_tris)))[:, tri_ids]
+        may[~may.any(axis=1)] = True
+    best = np.array([_pick_triangle(closest[i], recon_err[i], may[i]) for i in range(n_pts)], dtype=np.int64)
 
     # Where two pieces of cloth meet (the split between a coat's tails), the nearest
     # triangle can belong to the other piece, and the vertex then follows the wrong tail
@@ -191,7 +197,10 @@ def compute_cloth_bindings(points: NDArray, sim_verts: NDArray, sim_tris: NDArra
                 majority = pieces[top]
                 if counts[top] * 2 <= len(nbrs) or tri_piece[best[i]] == majority:
                     continue
-                best[i] = _pick_triangle(closest[i], recon_err[i], tri_piece == majority)
+                there = may[i] & (tri_piece == majority)
+                if not there.any():
+                    continue
+                best[i] = _pick_triangle(closest[i], recon_err[i], there)
                 changed += 1
             if not changed:
                 break
